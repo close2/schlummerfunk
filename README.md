@@ -1,5 +1,35 @@
 <img src="assets/icon.svg" width="64" height="64" alt="">
 
-# babyfon
+# schlummerfunk
 
-Created in [T3 Code](https://t3.codes).
+An open source baby monitor for two (or more) phones.
+
+- **Local first.** Works on your Wi-Fi or a phone hotspot, without internet.
+- **Private.** Pairing by QR code, end-to-end encrypted, no account, no analytics, no recording in a cloud.
+- **Loud when it breaks.** If the connection, the microphone or a battery fails, an alarm sounds.
+- **Self-hostable.** The small server only helps two phones find each other. An optional relay is protected by your own key.
+
+> **Not a medical device.** schlummerfunk does not monitor breathing or health and does not
+> replace supervision by an adult. Keep phones and charging cables out of the child's reach.
+
+Status: early development. Android first (10 or newer), iPhone planned.
+
+| Path | Content |
+|---|---|
+| [`android/`](android) | Android app (Kotlin, Compose, WebRTC) |
+| [`server/`](server) | Signaling, STUN and optional relay (Go) |
+| [`protocol/`](protocol) | Wire protocol and test vectors |
+| [`DEPLOY.md`](DEPLOY.md) | What the server expects from its environment |
+| [`docs/PLAN.md`](docs/PLAN.md) | Design and plan |
+| [`docs/TESTING.md`](docs/TESTING.md) | Overnight test checklist |
+
+## Build
+
+```sh
+cd server  && go test ./... && go build -o schlummerfunk-server .
+cd android && ./gradlew test assembleDebug     # needs JDK 21 and the Android SDK
+```
+
+## License
+
+[Apache-2.0](LICENSE)

@@ -1,0 +1,332 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/pion/logging"
+	"github.com/pion/turn/v5"
+)
+
+const (
+	topicA = "0123456789abcdef0123456789abcdef"
+	key    = "a-relay-key-for-tests"
+)
+
+func testConfig(t *testing.T, env map[string]string) *Config {
+	t.Helper()
+	c, err := LoadConfig(func(k string) string { return env[k] })
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+type phone struct {
+	t  *testing.T
+	ws *websocket.Conn
+}
+
+func startHub(t *testing.T, env map[string]string) (*Hub, string) {
+	cfg := testConfig(t, env)
+	hub := NewHub(cfg, (&IceService{cfg: cfg, secret: "s"}).Servers)
+	srv := httptest.NewServer(handler(hub))
+	t.Cleanup(srv.Close)
+	return hub, srv.URL
+}
+
+func dial(t *testing.T, url string) *phone {
+	t.Helper()
+	ws, _, err := websocket.Dial(t.Context(), url+"/v1/ws", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws.SetReadLimit(maxMessageBytes * 2)
+	t.Cleanup(func() { ws.CloseNow() })
+	p := &phone{t, ws}
+	p.want("welcome")
+	return p
+}
+
+func (p *phone) send(m message) {
+	p.t.Helper()
+	b, _ := json.Marshal(m)
+	if err := p.ws.Write(context.Background(), websocket.MessageText, b); err != nil {
+		p.t.Fatal(err)
+	}
+}
+
+func (p *phone) want(kind string) message {
+	p.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_, b, err := p.ws.Read(ctx)
+	if err != nil {
+		p.t.Fatalf("waiting for %s: %v", kind, err)
+	}
+	var m message
+	if err := json.Unmarshal(b, &m); err != nil || m.T != kind {
+		p.t.Fatalf("want %s, got %s", kind, b)
+	}
+	return m
+}
+
+func (p *phone) join(role string) bool {
+	p.t.Helper()
+	p.send(message{T: "join", Topic: topicA, Role: role})
+	return *p.want("peer").Online
+}
+
+func TestForwardingAndPresence(t *testing.T) {
+	hub, url := startHub(t, nil)
+	baby, parent := dial(t, url), dial(t, url)
+	if baby.join("baby") {
+		t.Fatal("nobody else is there yet")
+	}
+	if !parent.join("parent") || !*baby.want("peer").Online {
+		t.Fatal("both must see each other")
+	}
+	parent.send(message{T: "msg", Topic: topicA, Data: "secret"})
+	if m := baby.want("msg"); m.Data != "secret" || m.Topic != topicA {
+		t.Fatalf("got %+v", m)
+	}
+	parent.ws.CloseNow()
+	if *baby.want("peer").Online {
+		t.Fatal("parent left")
+	}
+	baby.send(message{T: "leave", Topic: topicA})
+	baby.send(message{T: "ping"})
+	baby.want("pong")
+	if _, topics := hub.counts(); topics != 0 {
+		t.Fatalf("%d topics leaked", topics)
+	}
+}
+
+func TestReconnectReplacesDeadConnection(t *testing.T) {
+	_, url := startHub(t, nil)
+	baby, old := dial(t, url), dial(t, url)
+	baby.join("baby")
+	old.join("parent")
+	baby.want("peer")
+	fresh := dial(t, url)
+	if !fresh.join("parent") {
+		t.Fatal("baby is online")
+	}
+	if m := old.want("error"); m.Code != "replaced" {
+		t.Fatalf("got %+v", m)
+	}
+	baby.want("peer")
+	old.ws.CloseNow() // must not throw the new connection out
+	fresh.send(message{T: "msg", Topic: topicA, Data: "x"})
+	baby.want("msg")
+	baby.send(message{T: "msg", Topic: topicA, Data: "y"})
+	fresh.want("msg")
+}
+
+func TestBadInput(t *testing.T) {
+	_, url := startHub(t, nil)
+	p := dial(t, url)
+	for _, m := range []message{
+		{T: "join", Topic: "short", Role: "baby"},
+		{T: "join", Topic: topicA, Role: "admin"},
+		{T: "msg", Topic: topicA, Data: "not joined"},
+	} {
+		p.send(m)
+		if e := p.want("error"); e.Code != "bad-message" {
+			t.Fatalf("got %+v", e)
+		}
+	}
+	for i := range maxTopics + 1 {
+		p.send(message{T: "join", Topic: fmt.Sprintf("%032x", i), Role: "baby"})
+		if i < maxTopics {
+			p.want("peer")
+		} else if e := p.want("error"); e.Code != "too-many-topics" {
+			t.Fatalf("got %+v", e)
+		}
+	}
+	p.send(message{T: "msg", Data: strings.Repeat("x", maxMessageBytes)})
+	if _, _, err := p.ws.Read(t.Context()); err == nil {
+		t.Fatal("oversized message must end the connection")
+	}
+}
+
+func TestFloodIsDisconnected(t *testing.T) {
+	_, url := startHub(t, nil)
+	p := dial(t, url)
+	for range 300 {
+		if p.ws.Write(t.Context(), websocket.MessageText, []byte(`{"t":"leave"}`)) != nil {
+			return
+		}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	if _, _, err := p.ws.Read(ctx); websocket.CloseStatus(err) != websocket.StatusPolicyViolation {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestConnectionLimitUsesForwardedAddress(t *testing.T) {
+	_, url := startHub(t, map[string]string{"SF_MAX_CONNECTIONS_PER_IP": "1"})
+	try := func(xff string) error {
+		ws, _, err := websocket.Dial(t.Context(), url+"/v1/ws",
+			&websocket.DialOptions{HTTPHeader: http.Header{"X-Forwarded-For": {xff}}})
+		if err == nil {
+			t.Cleanup(func() { ws.CloseNow() })
+		}
+		return err
+	}
+	if err := try("198.51.100.1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := try("198.51.100.2"); err != nil {
+		t.Fatal(err)
+	}
+	if try("203.0.113.9, 198.51.100.1") == nil {
+		t.Fatal("a client must not evade the limit by sending its own header")
+	}
+}
+
+func TestUntrustedProxyHeaderIsIgnored(t *testing.T) {
+	hub := NewHub(testConfig(t, map[string]string{"SF_TRUSTED_PROXIES": "10.0.0.1/32"}), nil)
+	r := httptest.NewRequest("GET", "/", nil)
+	r.RemoteAddr = "198.51.100.7:1"
+	r.Header.Set("X-Forwarded-For", "203.0.113.1")
+	if p := hub.clientPrefix(r); p != netip.MustParsePrefix("198.51.100.7/32") {
+		t.Fatal(p)
+	}
+	r.RemoteAddr = "[2001:db8:1:2:3::4]:1"
+	if p := hub.clientPrefix(r); p != netip.MustParsePrefix("2001:db8:1:2::/64") {
+		t.Fatal(p)
+	}
+}
+
+func TestRelayNeedsKey(t *testing.T) {
+	_, url := startHub(t, map[string]string{"SF_RELAY_KEYS": key, "SF_RELAY_PUBLIC_IP": "203.0.113.5"})
+	p := dial(t, url)
+	p.send(message{T: "ice"})
+	if m := p.want("ice"); *m.Relay || len(m.Servers) != 1 || m.Servers[0].URLs[0] != "stun:schlummerfunk.hexe.monster:3478" {
+		t.Fatalf("got %+v", m)
+	}
+	p.send(message{T: "ice", RelayKey: key})
+	if m := p.want("ice"); !*m.Relay || len(m.Servers) != 2 || m.Servers[1].Credential == "" {
+		t.Fatalf("got %+v", m)
+	}
+	for i := range 11 {
+		p.send(message{T: "ice", RelayKey: "wrong"})
+		if m := p.want("ice"); *m.Relay {
+			t.Fatal("wrong key accepted")
+		}
+		code := p.want("error").Code
+		if want := map[bool]string{true: "bad-relay-key", false: "rate-limited"}[i < 10]; code != want {
+			t.Fatalf("attempt %d: got %s", i, code)
+		}
+	}
+}
+
+func TestConfigErrors(t *testing.T) {
+	for _, env := range []map[string]string{
+		{"SF_RELAY_KEYS": key},
+		{"SF_RELAY_KEYS": "short", "SF_RELAY_PUBLIC_IP": "203.0.113.5"},
+		{"SF_RELAY_KEYS_FILE": "/does/not/exist"},
+		{"SF_RELAY_PORT_MIN": "50000", "SF_RELAY_PORT_MAX": "40000"},
+		{"SF_TLS_LISTEN": ":5349"},
+		{"SF_TRUSTED_PROXIES": "nonsense"},
+		{"SF_STUN_PUBLIC_PORT": "abc"},
+	} {
+		if _, err := LoadConfig(func(k string) string { return env[k] }); err == nil {
+			t.Errorf("%v must be refused", env)
+		}
+	}
+}
+
+func startTurn(t *testing.T, env map[string]string) (*IceService, string) {
+	t.Helper()
+	l, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := l.LocalAddr().String()
+	l.Close()
+	env["SF_STUN_LISTEN"] = addr
+	s, err := StartIce(testConfig(t, env))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	return s, addr
+}
+
+func turnClient(t *testing.T, addr, user, pass string) *turn.Client {
+	t.Helper()
+	conn, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := turn.NewClient(&turn.ClientConfig{STUNServerAddr: addr, TURNServerAddr: addr, Conn: conn,
+		Username: user, Password: pass, LoggerFactory: logging.NewDefaultLoggerFactory()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Listen(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close(); conn.Close() })
+	return c
+}
+
+func TestStunIsOpenButRelayIsNot(t *testing.T) {
+	_, addr := startTurn(t, map[string]string{})
+	c := turnClient(t, addr, "sf", "x")
+	if _, err := c.SendBindingRequest(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Allocate(); err == nil {
+		t.Fatal("relay must be off without keys")
+	}
+}
+
+func TestRelayCredentialsAndTargets(t *testing.T) {
+	s, addr := startTurn(t, map[string]string{"SF_RELAY_KEYS": key, "SF_RELAY_PUBLIC_IP": "203.0.113.5", "SF_RELAY_BIND_IP": "127.0.0.1"})
+	if _, err := turnClient(t, addr, "9999999999:sf", "forged").Allocate(); err == nil {
+		t.Fatal("forged credentials accepted")
+	}
+	servers, _ := s.Servers(true)
+	c := turnClient(t, addr, servers[1].Username, servers[1].Credential)
+	relay, err := c.Allocate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer relay.Close()
+	if ip := relay.LocalAddr().(*net.UDPAddr).IP.String(); ip != "203.0.113.5" {
+		t.Fatal(ip)
+	}
+	if err := c.CreatePermission(&net.UDPAddr{IP: net.IPv4(192, 168, 1, 1), Port: 80}); err == nil {
+		t.Fatal("relay must not reach private networks")
+	}
+	if err := c.CreatePermission(&net.UDPAddr{IP: net.IPv4(1, 1, 1, 1), Port: 9}); err != nil {
+		t.Fatal(err)
+	}
+	if n := s.allocs.Load(); n != 1 {
+		t.Fatalf("%d allocations", n)
+	}
+}
+
+func TestPeerAllowed(t *testing.T) {
+	for ip, want := range map[string]bool{
+		"1.1.1.1": true, "2a00:1450::1": true, "10.1.2.3": false, "::ffff:192.168.0.1": false, "127.0.0.1": false,
+		"100.64.0.1": false, "169.254.169.254": false, "::1": false, "fd00::1": false, "64:ff9b::a00:1": false, "239.1.1.1": false,
+	} {
+		if peerAllowed(net.ParseIP(ip)) != want {
+			t.Errorf("%s: want %v", ip, want)
+		}
+	}
+}

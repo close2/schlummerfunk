@@ -1,0 +1,105 @@
+// Command schlummerfunk-server helps two phones find each other (signaling and STUN)
+// and optionally relays their encrypted traffic (TURN).
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+)
+
+var version = "dev"
+
+func main() {
+	showVersion := flag.Bool("version", false, "print the version")
+	check := flag.Bool("check-config", false, "check the configuration and exit")
+	flag.Parse()
+	if *showVersion {
+		fmt.Println(version)
+		return
+	}
+	if err := run(*check); err != nil {
+		slog.Error("stopped", "err", err)
+		os.Exit(1)
+	}
+}
+
+func handler(hub *Hub) http.Handler {
+	mux := http.NewServeMux()
+	mux.Handle("GET /v1/ws", hub)
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "ok\n") })
+	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, "schlummerfunk server\nhttps://github.com/close2/schlummerfunk\n")
+	})
+	return mux
+}
+
+func metrics(hub *Hub, ice *IceService) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, _ *http.Request) {
+		conns, topics := hub.counts()
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+		fmt.Fprintf(w, "# TYPE schlummerfunk_connections gauge\nschlummerfunk_connections %d\n", conns)
+		fmt.Fprintf(w, "# TYPE schlummerfunk_topics gauge\nschlummerfunk_topics %d\n", topics)
+		fmt.Fprintf(w, "# TYPE schlummerfunk_messages_total counter\nschlummerfunk_messages_total %d\n", hub.messages.Load())
+		fmt.Fprintf(w, "# TYPE schlummerfunk_rejected_connections_total counter\nschlummerfunk_rejected_connections_total %d\n", hub.rejected.Load())
+		fmt.Fprintf(w, "# TYPE schlummerfunk_relay_allocations gauge\nschlummerfunk_relay_allocations %d\n", ice.allocs.Load())
+		fmt.Fprintf(w, "# TYPE schlummerfunk_relay_errors_total counter\nschlummerfunk_relay_errors_total %d\n", ice.errors.Load())
+	})
+	return mux
+}
+
+func run(checkOnly bool) error {
+	cfg, err := LoadConfig(os.Getenv)
+	if err != nil {
+		return err
+	}
+	if checkOnly {
+		fmt.Println("configuration ok, relay enabled:", cfg.RelayEnabled())
+		return nil
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	ice, err := StartIce(cfg)
+	if err != nil {
+		return err
+	}
+	defer ice.Close()
+	hub := NewHub(cfg, ice.Servers)
+
+	errs := make(chan error, 2)
+	serve := func(addr string, h http.Handler) *http.Server {
+		s := &http.Server{Addr: addr, Handler: h, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute,
+			MaxHeaderBytes: 16 << 10, ErrorLog: log.New(io.Discard, "", 0)} // its messages contain IP addresses
+		go func() {
+			if err := s.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+				errs <- err
+			}
+		}()
+		return s
+	}
+	public := serve(cfg.Listen, handler(hub))
+	defer public.Close()
+	if cfg.MetricsListen != "" {
+		defer serve(cfg.MetricsListen, metrics(hub, ice)).Close()
+	}
+	slog.Info("started", "version", version, "listen", cfg.Listen, "stun", cfg.StunListen, "relay", cfg.RelayEnabled())
+
+	select {
+	case err := <-errs:
+		return err
+	case <-ctx.Done():
+		slog.Info("shutting down")
+		return nil
+	}
+}

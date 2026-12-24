@@ -1,0 +1,118 @@
+# schlummerfunk protocol, version 1
+
+Two devices share a **pair key** (32 random bytes). Everything else is derived from it.
+`HKDF(key, info)` is HKDF-SHA256 with an empty salt and 32 bytes of output.
+base64 is standard with padding, base64url is URL-safe without padding. Test vectors: [`vectors.json`](vectors.json).
+
+## Derived values
+
+| Name | Derivation |
+|---|---|
+| server topic | hex of the first 16 bytes of `HKDF(key, "sf1 server-topic")` |
+| LAN topic | hex of the first 16 bytes of `HKDF(key, "sf1 lan-topic")` |
+| baby → parent key | `HKDF(key, "sf1 baby-to-parent")` |
+| parent → baby key | `HKDF(key, "sf1 parent-to-baby")` |
+
+The LAN topic differs from the server topic, so somebody who sniffs the Wi-Fi learns nothing
+that is usable on the server.
+
+## Envelope
+
+`base64(nonce[12] || AES-256-GCM(key, nonce, plaintext, aad))`, `aad` = topic in ASCII.
+Whatever does not decrypt is dropped. On the LAN the connection is closed as well.
+
+The plaintext is a JSON object (a *signal*). Unknown fields and unknown `k` values must be ignored.
+
+| Field | Meaning |
+|---|---|
+| `k` | kind: `hello`, `offer`, `answer`, `cand`, `restart`, `bye` |
+| `v` | highest protocol version the sender supports; `min` is the lowest |
+| `sid` | random session id of the sender |
+| `to` | session id of the receiver; all kinds but `hello` with another `to` are dropped |
+| `name` | device name (`hello`, `offer`) |
+| `sdp` | `offer`, `answer` |
+| `cand`, `mid`, `mline` | `cand`: one ICE candidate |
+
+Devices use `min(v, peer v)`. If that is below either side's `min`, both show "please update".
+
+## Session
+
+1. The parent sends `hello` with a new `sid`, and repeats it until it gets an `offer`.
+2. The baby closes an older session of this pair, creates a peer connection and sends `offer`.
+   A repeated `hello` with a known `sid` makes the baby repeat its current offer.
+3. The parent sends `answer`; both sides send `cand`.
+4. To repair a session the parent sends `restart`; the baby sends an `offer` with an ICE restart.
+   If this does not help, the parent starts again with a new `sid`.
+5. `bye` announces an intended end by the baby phone.
+
+Signals may arrive through the LAN and the server at the same time. The receiver ignores duplicates:
+every signal has a counter `n` that grows within a `sid`, and a pair (`sid`, `n`) is handled once.
+
+The offer always has, in this order: audio (sendrecv), video (sendonly from the baby) and data.
+Tracks are attached and detached without renegotiation. The DTLS fingerprints travel inside
+the envelope, so the server cannot get between the devices.
+
+## Data channels
+
+Both are pre-negotiated. Messages are JSON with a kind `k`.
+
+**`live`** (id 0, unordered, no retransmits)
+
+| `k` | Direction | Content |
+|---|---|---|
+| `hb` | both, every 2 s | `n` counter, `bat` percent, `chg` charging, `hot`, `mic` (`ok`, `silent`, `dead`), `video`, `sound` |
+| `lvl` | baby → parent, 4/s | `db`: loudest 20 ms since the last message, dBFS |
+
+**`ctl`** (id 1, reliable, ordered)
+
+| `k` | Direction | Content |
+|---|---|---|
+| `want` | parent → baby | complete wish: `video`, `motion`, `motionLevel`, `torch`, `boost`, `camera` (`back`, `front`) |
+| `talk` | parent → baby | `on` |
+| `sound` | parent → baby | `on`, `name` (`white`, `pink`, `brown`, `file`), `volume` 0–100, `minutes` (0 = endless) |
+| `caps` | baby → parent | `videoAllowed`, `hasFile` |
+| `event` | baby → parent | `name` (`motion`, `hot`, `videoOff`, `unplugged`, `lowBattery`) |
+
+## Server connection
+
+WebSocket `/v1/ws`, JSON text messages with a type `t`.
+
+| Client → server | |
+|---|---|
+| `{"t":"join","topic":…,"role":"baby"\|"parent"}` | the newest connection owns the role in a topic |
+| `{"t":"leave","topic":…}` | |
+| `{"t":"msg","topic":…,"data":…}` | forwarded to the other role |
+| `{"t":"ice","relayKey":…}` | asks for ICE servers; `relayKey` is optional |
+| `{"t":"ping"}` | at least every 60 s |
+
+| Server → client | |
+|---|---|
+| `{"t":"welcome","v":1}` | |
+| `{"t":"peer","topic":…,"online":true}` | the other role came or went |
+| `{"t":"msg","topic":…,"data":…}` | |
+| `{"t":"ice","servers":[{"urls":[…],"username":…,"credential":…}],"relay":true,"ttl":86400}` | |
+| `{"t":"pong"}` | |
+| `{"t":"error","code":…}` | `bad-message`, `too-many-topics`, `rate-limited`, `bad-relay-key`, `replaced` |
+
+## LAN connection
+
+While monitoring or pairing, the baby phone listens on a TCP port and announces it by DNS-SD as
+`_sfk1._tcp` with a random instance name. Messages are one JSON object per line, at most 64 KiB.
+The client sends `join` with the LAN topic, then both sides exchange `msg` as above. The baby
+closes connections with an unknown topic, or without a valid envelope within 5 seconds.
+
+## Pairing
+
+The QR code holds `schlummerfunk://pair?d=` + base64url of
+
+`{"v":1,"s":base64url(secret[32]),"exp":unix seconds,"name":…,"server":"wss://…","relayKey":…,"lan":["192.0.2.7:47113"]}`
+
+It is valid for 5 minutes and for one device. The secret is used like a pair key (topics, envelope),
+with these signals:
+
+1. parent → baby `pair-req`: `pub`, `name`. `pub` is an ephemeral P-256 key (base64, X.509 SubjectPublicKeyInfo).
+2. The baby phone asks its user to confirm the name.
+3. baby → parent `pair-ok`: `pub`, `name`, or `pair-no`.
+4. Both compute `pairKey = HKDF(ECDH || secret, "sf1 pair-key")` and forget the secret.
+
+The ephemeral keys make sure that a photo of the QR code does not reveal the later traffic.

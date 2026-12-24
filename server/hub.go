@@ -1,0 +1,333 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/json"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/netip"
+	"regexp"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/coder/websocket"
+	"golang.org/x/time/rate"
+)
+
+const (
+	maxMessageBytes = 64 << 10
+	maxTopics       = 16
+	sendQueue       = 128
+	idleTimeout     = 90 * time.Second
+	writeTimeout    = 10 * time.Second
+)
+
+var topicPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
+type message struct {
+	T        string      `json:"t"`
+	V        int         `json:"v,omitempty"`
+	Topic    string      `json:"topic,omitempty"`
+	Role     string      `json:"role,omitempty"`
+	Data     string      `json:"data,omitempty"`
+	RelayKey string      `json:"relayKey,omitempty"`
+	Online   *bool       `json:"online,omitempty"`
+	Code     string      `json:"code,omitempty"`
+	Servers  []iceServer `json:"servers,omitempty"`
+	Relay    *bool       `json:"relay,omitempty"`
+	TTL      int         `json:"ttl,omitempty"`
+}
+
+type iceServer struct {
+	URLs       []string `json:"urls"`
+	Username   string   `json:"username,omitempty"`
+	Credential string   `json:"credential,omitempty"`
+}
+
+// client is one WebSocket connection. topics is guarded by Hub.mu.
+type client struct {
+	send   chan message
+	cancel context.CancelFunc
+	topics map[string]int
+}
+
+// deliver never blocks: a client that does not read is disconnected and will reconnect.
+func (c *client) deliver(m message) {
+	select {
+	case c.send <- m:
+	default:
+		c.cancel()
+	}
+}
+
+// Hub connects the two roles of a topic. It only sees encrypted messages and stores nothing.
+type Hub struct {
+	cfg *Config
+	ice func(relay bool) ([]iceServer, int)
+
+	mu       sync.Mutex
+	topics   map[string]*[2]*client // index: 0 baby, 1 parent
+	perIP    map[netip.Prefix]int
+	guesses  map[netip.Prefix]*rate.Limiter
+	conns    int
+	messages atomic.Uint64
+	rejected atomic.Uint64
+}
+
+func NewHub(cfg *Config, ice func(bool) ([]iceServer, int)) *Hub {
+	return &Hub{cfg: cfg, ice: ice, topics: map[string]*[2]*client{},
+		perIP: map[netip.Prefix]int{}, guesses: map[netip.Prefix]*rate.Limiter{}}
+}
+
+func ptr[T any](v T) *T { return &v }
+
+func (h *Hub) join(c *client, topic string, role int) (code string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if old, ok := c.topics[topic]; ok && old != role {
+		return "bad-message"
+	}
+	if _, ok := c.topics[topic]; !ok && len(c.topics) >= maxTopics {
+		return "too-many-topics"
+	}
+	slots := h.topics[topic]
+	if slots == nil {
+		slots = &[2]*client{}
+		h.topics[topic] = slots
+	}
+	if old := slots[role]; old != nil && old != c {
+		// Usually a dead connection of the same phone after a network change.
+		delete(old.topics, topic)
+		old.deliver(message{T: "error", Code: "replaced", Topic: topic})
+	}
+	slots[role] = c
+	c.topics[topic] = role
+	other := slots[1-role]
+	c.deliver(message{T: "peer", Topic: topic, Online: ptr(other != nil)})
+	if other != nil {
+		other.deliver(message{T: "peer", Topic: topic, Online: ptr(true)})
+	}
+	return ""
+}
+
+func (h *Hub) leaveLocked(c *client, topic string) {
+	role, ok := c.topics[topic]
+	if !ok {
+		return
+	}
+	delete(c.topics, topic)
+	slots := h.topics[topic]
+	if slots == nil || slots[role] != c {
+		return
+	}
+	slots[role] = nil
+	if other := slots[1-role]; other != nil {
+		other.deliver(message{T: "peer", Topic: topic, Online: ptr(false)})
+	} else {
+		delete(h.topics, topic)
+	}
+}
+
+func (h *Hub) leave(c *client, topic string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.leaveLocked(c, topic)
+}
+
+func (h *Hub) forward(c *client, m message) (code string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	role, ok := c.topics[m.Topic]
+	if !ok {
+		return "bad-message"
+	}
+	if other := h.topics[m.Topic][1-role]; other != nil {
+		other.deliver(message{T: "msg", Topic: m.Topic, Data: m.Data})
+		h.messages.Add(1)
+	}
+	return ""
+}
+
+// relayAllowed checks the key in constant time and limits guessing per address.
+func (h *Hub) relayAllowed(key string, ip netip.Prefix) (ok bool, code string) {
+	if key == "" || !h.cfg.RelayEnabled() {
+		return false, ""
+	}
+	given := sha256.Sum256([]byte(key))
+	match := 0
+	for _, k := range h.cfg.RelayKeys {
+		want := sha256.Sum256([]byte(k))
+		match |= subtle.ConstantTimeCompare(given[:], want[:])
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	lim := h.guesses[ip]
+	if lim != nil && lim.Tokens() < 1 {
+		return false, "rate-limited"
+	}
+	if match == 1 {
+		return true, ""
+	}
+	if lim == nil {
+		if len(h.guesses) > 10000 {
+			clear(h.guesses)
+		}
+		lim = rate.NewLimiter(rate.Every(30*time.Second), 10)
+		h.guesses[ip] = lim
+	}
+	lim.Allow()
+	return false, "bad-relay-key"
+}
+
+func (h *Hub) admit(ip netip.Prefix) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.conns >= h.cfg.MaxConnections || h.perIP[ip] >= h.cfg.MaxConnectionsPerIP {
+		h.rejected.Add(1)
+		return false
+	}
+	h.conns++
+	h.perIP[ip]++
+	return true
+}
+
+func (h *Hub) drop(c *client, ip netip.Prefix) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for topic := range c.topics {
+		h.leaveLocked(c, topic)
+	}
+	h.conns--
+	if h.perIP[ip]--; h.perIP[ip] <= 0 {
+		delete(h.perIP, ip)
+	}
+}
+
+func (h *Hub) counts() (conns, topics int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.conns, len(h.topics)
+}
+
+// clientPrefix is the address used for limits: IPv4 /32, IPv6 /64. It is never logged.
+func (h *Hub) clientPrefix(r *http.Request) netip.Prefix {
+	host, _, _ := net.SplitHostPort(r.RemoteAddr)
+	addr, _ := netip.ParseAddr(host)
+	addr = addr.Unmap()
+	trusted := func(a netip.Addr) bool {
+		for _, p := range h.cfg.TrustedProxies {
+			if p.Contains(a) {
+				return true
+			}
+		}
+		return false
+	}
+	if trusted(addr) {
+		parts := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
+		for i := len(parts) - 1; i >= 0; i-- {
+			a, err := netip.ParseAddr(strings.TrimSpace(parts[i]))
+			if err != nil {
+				break
+			}
+			addr = a.Unmap()
+			if !trusted(addr) {
+				break
+			}
+		}
+	}
+	bits := 32
+	if addr.Is6() {
+		bits = 64
+	}
+	p, _ := addr.WithZone("").Prefix(bits)
+	return p
+}
+
+func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	ip := h.clientPrefix(r)
+	if !h.admit(ip) {
+		http.Error(w, "too many connections", http.StatusTooManyRequests)
+		return
+	}
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	c := &client{send: make(chan message, sendQueue), cancel: cancel, topics: map[string]int{}}
+	defer h.drop(c, ip)
+
+	ws, err := websocket.Accept(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer ws.CloseNow()
+	ws.SetReadLimit(maxMessageBytes)
+
+	go func() {
+		defer cancel()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case m := <-c.send:
+				b, _ := json.Marshal(m)
+				wctx, done := context.WithTimeout(ctx, writeTimeout)
+				err := ws.Write(wctx, websocket.MessageText, b)
+				done()
+				if err != nil {
+					return
+				}
+			}
+		}
+	}()
+
+	c.deliver(message{T: "welcome", V: 1})
+	limit := rate.NewLimiter(20, 100)
+	for {
+		rctx, done := context.WithTimeout(ctx, idleTimeout)
+		_, b, err := ws.Read(rctx)
+		done()
+		if err != nil {
+			return
+		}
+		if !limit.Allow() {
+			slog.Debug("client disconnected: rate limit")
+			ws.Close(websocket.StatusPolicyViolation, "rate-limited")
+			return
+		}
+		var m message
+		code := ""
+		if json.Unmarshal(b, &m) != nil {
+			code = "bad-message"
+		} else {
+			switch m.T {
+			case "ping":
+				c.deliver(message{T: "pong"})
+			case "join":
+				role := map[string]int{"baby": 0, "parent": 1}
+				if i, ok := role[m.Role]; ok && topicPattern.MatchString(m.Topic) {
+					code = h.join(c, m.Topic, i)
+				} else {
+					code = "bad-message"
+				}
+			case "leave":
+				h.leave(c, m.Topic)
+			case "msg":
+				code = h.forward(c, m)
+			case "ice":
+				var relay bool
+				relay, code = h.relayAllowed(m.RelayKey, ip)
+				servers, ttl := h.ice(relay)
+				c.deliver(message{T: "ice", Servers: servers, Relay: ptr(relay), TTL: ttl})
+			default:
+				// A newer app may know more types than this server.
+			}
+		}
+		if code != "" {
+			c.deliver(message{T: "error", Code: code, Topic: m.Topic})
+		}
+	}
+}

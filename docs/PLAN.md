@@ -1,0 +1,55 @@
+# Design and plan
+
+## Principles
+
+1. **Never fail silently.** Every interruption either heals within 30 seconds or raises an alarm.
+2. **Local first.** No internet, account or push service is needed on the same network.
+3. **The server knows nothing.** It sees IP addresses and timing, never sound, video or keys.
+4. **Always visible.** The baby phone shows that it is monitoring, and who listens or watches.
+
+## Parts
+
+| Part | Technology |
+|---|---|
+| Android app (10 or newer), `monster.hexe.schlummerfunk` | Kotlin, Compose, WebRTC, no Google services |
+| `android/protocol` | pure Kotlin: messages, encryption, connection and alarm logic, tested without a phone |
+| `android/app` | service in its own process (`monitor`), WebRTC (`connection`), user interface (`ui`) |
+| Server | Go: signaling, STUN, optional relay. See [DEPLOY.md](../DEPLOY.md) |
+| iPhone app (later) | Swift, sharing [the protocol](../protocol/PROTOCOL.md) and its test vectors, not code |
+
+## Connection
+
+LAN and server are tried at the same time. ICE picks the best path: local, IPv6, direct IPv4, a port opened
+on the router (opt-in), relay (needs the server owner's key). After a network change the session is repaired by an ICE restart, then rebuilt.
+Retrying never stops; the longest pause is 15 seconds.
+
+## Alarms on the parent phone
+
+Heartbeat every 2 s: warning after 10 s without one, alarm after 30 s. Missing audio packets count like a missing heartbeat.
+Also: silenced or dead microphone, low battery on either phone, unplugged charger, overheating.
+A watchdog in the system alarm manager sounds if the app itself dies.
+
+## Staying awake
+
+- Foreground service with the matching types, partial wake lock, Wi-Fi lock.
+- **Night screen:** the app stays visible, dimmed to black, while charging. Then Android neither dozes nor
+  sees an idle phone, which also avoids most night-time updates and restarts.
+- A check before the night covers permissions, battery settings, update and restart settings, volume and "do not disturb".
+- Android does not let an app restart the microphone from the background. After a crash, an update or a reboot the baby phone
+  shows "tap to resume", and the parent phone sounds the alarm.
+
+## Order of work
+
+- [x] Repository, protocol
+- [x] Server, `DEPLOY.md`
+- [ ] Pairing, local audio, service
+- [ ] Alarms, watchdog, night screen, setup check
+- [ ] Remote connection
+- [ ] Video, talk-back, several devices, sounds, motion alerts, activity log
+- [ ] Automatic failure tests, test APK
+- [ ] Overnight test on Pixel and Samsung, fixes, first release
+- [ ] iPhone app
+
+## Not planned
+
+Accounts, cloud recording, cry recognition by AI, health monitoring.
