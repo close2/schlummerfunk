@@ -42,11 +42,11 @@ A watchdog in the system alarm manager sounds if the app itself dies.
 
 - [x] Repository, protocol
 - [x] Server, `DEPLOY.md`
-- [ ] Pairing, local audio, service
-- [ ] Alarms, watchdog, night screen, setup check
-- [ ] Remote connection
-- [ ] Video, talk-back, several devices, sounds, motion alerts, activity log
-- [ ] Automatic failure tests, test APK
+- [x] Pairing, local audio, service
+- [x] Alarms, watchdog, night screen, setup check
+- [ ] Remote connection (written; not yet tested between two networks)
+- [x] Video, talk-back, several devices, sounds, motion alerts, activity log
+- [x] Automatic failure tests, test APK
 - [ ] Overnight test on Pixel and Samsung, fixes, first release
 - [ ] iPhone app
 
