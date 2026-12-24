@@ -176,6 +176,7 @@ Run these **from outside** your network:
 H=schlummerfunk.hexe.monster
 S=$H    # the value of SF_STUN_HOST, if you set it
 R=$H    # the value of SF_RELAY_HOST, or else of SF_RELAY_PUBLIC_IP (only with relay keys)
+T=$H    # the value of SF_RELAY_HOST, or else of SF_PUBLIC_HOST (only with SF_TLS_LISTEN)
 
 # 1. Proxy and server: prints "ok"
 curl -fsS https://$H/healthz
@@ -185,8 +186,9 @@ curl -sS -i -N --http1.1 --max-time 3 -H 'Connection: Upgrade' -H 'Upgrade: webs
      -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: c2NobHVtbWVyZnVuazEyMw==' https://$H/v1/ws | head -1
 
 # 3. STUN: must print the public address of the machine where you run it,
-#    not an address of the proxy, the container or the NAT
-python3 - "$S" <<'PY'
+#    not an address of the proxy, the container or the NAT.
+#    With relay keys it must work for $R too: phones reach the relay through the same UDP port
+cat > stun.py <<'PY'
 import os, socket, struct, sys
 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(3)
 s.sendto(struct.pack("!HHI", 1, 0, 0x2112A442) + os.urandom(12), (sys.argv[1], 3478))
@@ -198,12 +200,14 @@ while i < len(d):
         print(socket.inet_ntoa(bytes(a ^ b for a, b in zip(d[i+8:i+12], b"\x21\x12\xa4\x42"))), port)
     i += 4 + n + (-n % 4)
 PY
+python3 stun.py "$S"
+python3 stun.py "$R"    # only with relay keys
 
 # 4. Relay over TCP is reachable (only with relay keys)
 nc -vz $R 3478
 
-# 5. Relay certificate (only with SF_TLS_LISTEN). The name is SF_RELAY_HOST, or SF_PUBLIC_HOST if that is not set
-openssl s_client -connect $H:5349 -servername $H </dev/null 2>/dev/null | openssl x509 -noout -subject -enddate
+# 5. Relay certificate (only with SF_TLS_LISTEN)
+openssl s_client -connect $T:5349 -servername $T </dev/null 2>/dev/null | openssl x509 -noout -subject -enddate
 ```
 
 The relay itself can only be tested with phones. **"Relay available"** in the app only shows that the key was
