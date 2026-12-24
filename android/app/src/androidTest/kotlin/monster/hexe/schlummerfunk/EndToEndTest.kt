@@ -192,6 +192,10 @@ class EndToEndTest {
             }
         }
         audio.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0)
+        // While the button is not pressed, the closed microphone must cost next to nothing.
+        val cpu = android.os.Process.getElapsedCpuTime()
+        Thread.sleep(3000)
+        android.util.Log.i("schlummerfunk", "TEST ${android.os.Process.getElapsedCpuTime() - cpu} ms processor time in 3 s")
         assertEquals("only the baby phone records", 1, audio.activeRecordingConfigurations.size)
         repeat(8) { assertTrue("the parent is heard without the button", heard() < -60); Thread.sleep(250) }
         repeat(2) {

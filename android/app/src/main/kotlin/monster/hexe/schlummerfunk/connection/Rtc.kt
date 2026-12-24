@@ -35,7 +35,8 @@ class Rtc(context: Context, role: Role, onPlayed: ((ByteArray, Int, Int) -> Unit
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
             .setPlaybackSamplesReadyCallback { s -> onPlayed?.invoke(s.data, s.sampleRate, s.channelCount) }
             .setAudioBufferCallback { buffer, _, _, _, bytes, time ->
-                if (role == Role.PARENT && bytes > 0) parentVoice?.invoke(buffer)
+                if (bytes == 0) waitForNextSilence() // the microphone is closed
+                else if (role == Role.PARENT) parentVoice?.invoke(buffer)
                 time
             }
             .setSamplesReadyCallback { s -> onSamples?.invoke(s.data, s.sampleRate, s.channelCount) }
@@ -60,6 +61,17 @@ class Rtc(context: Context, role: Role, onPlayed: ((ByteArray, Int, Int) -> Unit
             .setVideoEncoderFactory(DefaultVideoEncoderFactory(egl.eglBaseContext, true, true))
             .setVideoDecoderFactory(DefaultVideoDecoderFactory(egl.eglBaseContext))
             .createPeerConnectionFactory()
+    }
+
+    private var nextSilence = 0L
+
+    /** An open microphone sets the pace. Without it WebRTC would send silence as fast as it can and use up all memory. */
+    private fun waitForNextSilence() {
+        val now = System.nanoTime()
+        if (now - nextSilence > 100_000_000) nextSilence = now // the first one, or far behind
+        nextSilence += 10_000_000 // one buffer holds 10 ms
+        val wait = nextSilence - now
+        if (wait > 0) Thread.sleep(wait / 1_000_000, (wait % 1_000_000).toInt())
     }
 
     /** Opens or closes the microphone at once. While it is closed, WebRTC sends silence. */
