@@ -21,7 +21,18 @@ All content is end-to-end encrypted between the phones. The server never sees au
 
 ## Get the binary
 
-Either from the GitHub release (`schlummerfunk-server-linux-amd64`, `-arm64`, checksums in `SHA256SUMS`), or build it:
+From the GitHub release (use `arm64` instead of `amd64` where needed):
+
+```sh
+V=v0.1.0
+B=https://github.com/close2/schlummerfunk/releases/download/$V
+curl -fLO $B/schlummerfunk-server-linux-amd64 -fLO $B/SHA256SUMS
+sha256sum --ignore-missing -c SHA256SUMS
+install -m 755 schlummerfunk-server-linux-amd64 /usr/local/bin/schlummerfunk-server
+schlummerfunk-server -version      # prints v0.1.0
+```
+
+Or build it:
 
 ```sh
 cd server
@@ -179,4 +190,6 @@ nc -vz $H 3478
 openssl s_client -connect $H:5349 -servername $H </dev/null 2>/dev/null | openssl x509 -noout -subject -enddate
 ```
 
-The full relay test is in the app: enter the key and run *Check → Connection*.
+The relay itself can only be tested with two phones. **"Relay available"** in the app only shows that the key was
+accepted. Data really flows when the parent phone shows **"relayed"**, for example with the baby phone on Wi-Fi, the
+parent phone on mobile data and a network that prevents direct connections. If it shows "direct", the relay was not needed.
