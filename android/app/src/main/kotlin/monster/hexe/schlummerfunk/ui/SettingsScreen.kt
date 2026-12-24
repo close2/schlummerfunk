@@ -60,6 +60,8 @@ fun SettingsScreen(state: UiState, client: Client) {
         Section(stringResource(R.string.set_alarms)) {
             Slide({ stringResource(R.string.warn_after, it) }, s.warnSeconds, 5..60, 5) { save(s.copy(warnSeconds = it)) }
             Slide({ stringResource(R.string.alarm_after, it) }, s.alarmSeconds, 15..300, 15) { save(s.copy(alarmSeconds = it)) }
+            Slide({ stringResource(R.string.alarm_volume, it) }, s.alarmVolume, 10..100, 10) { save(s.copy(alarmVolume = it)) }
+            TextButton({ client.send(Command.TestAlarm(true)) }) { Text(stringResource(R.string.test_alarm)) }
             Toggle(stringResource(R.string.watchdog), s.watchdog) { save(s.copy(watchdog = it)) }
             Toggle(stringResource(R.string.force_speaker), s.forceSpeaker, stringResource(R.string.force_speaker_text)) { save(s.copy(forceSpeaker = it)) }
         }

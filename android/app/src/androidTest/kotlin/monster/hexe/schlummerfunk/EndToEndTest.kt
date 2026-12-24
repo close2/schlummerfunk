@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.media.AudioManager
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.SystemClock
@@ -25,6 +26,7 @@ import monster.hexe.schlummerfunk.common.PairingPhase
 import monster.hexe.schlummerfunk.common.Route
 import monster.hexe.schlummerfunk.common.UiState
 import monster.hexe.schlummerfunk.connection.LanAddress
+import monster.hexe.schlummerfunk.connection.Rtc
 import monster.hexe.schlummerfunk.monitor.BabyMonitor
 import monster.hexe.schlummerfunk.monitor.EventLog
 import monster.hexe.schlummerfunk.monitor.Monitor
@@ -49,6 +51,7 @@ import monster.hexe.schlummerfunk.ui.Client
 import monster.hexe.schlummerfunk.ui.MainActivity
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -100,7 +103,7 @@ class EndToEndTest {
             signaling.add(pair.id, PairKeys(java.util.Base64.getDecoder().decode(pair.key)), "", null, pair.lan.mapNotNull(::parseHostPort))
         }
 
-        fun stop() = on { monitor?.stop(); monitor = null }
+        fun stop(byUser: Boolean = false) = on { monitor?.stop(byUser); monitor = null }
         override fun onSignal(id: String, signal: Signal) { if (id == Pairing.ID) pairing?.onSignal(signal) else monitor?.onSignal(id, signal) }
         override fun onReachable(id: String) { if (id == Pairing.ID) pairing?.onReachable() else monitor?.onReachable(id) }
         override fun onStateChanged() {}
@@ -149,6 +152,7 @@ class EndToEndTest {
     }
 
     @After fun tearDown() {
+        Rtc.parentVoice = null
         client.send(Command.Stop)
         eventually("service stops") { !client.state.value.running }
         phones.forEach { it.stop(); it.on { it.signaling.close() }; it.scope.cancel(); it.thread.quitSafely() }
@@ -178,10 +182,31 @@ class EndToEndTest {
         parent.on { (parent.monitor as ParentMonitor).setWant("p", Want()) }
         eventually("camera goes off") { !baby.state().cameraOn }
 
-        parent.on { (parent.monitor as ParentMonitor).talk("p", true) }
-        eventually("baby phone plays the parent") { baby.state().listeners.single().talking }
-        parent.on { (parent.monitor as ParentMonitor).talk("p", false) }
-        eventually("talking ends") { !baby.state().listeners.single().talking }
+        // The parent speaks: a tone instead of the emulator's silent microphone must come out of the baby phone.
+        val audio = context.getSystemService(AudioManager::class.java)
+        fun heard() = baby.on { (baby.monitor as BabyMonitor).playedLevel }
+        Rtc.parentVoice = { buffer ->
+            for (i in 0 until buffer.capacity() / 2) { // little endian, period of 16 samples
+                buffer.put(2 * i, 0)
+                buffer.put(2 * i + 1, if (i % 16 < 8) 0x20 else 0xE0.toByte())
+            }
+        }
+        audio.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0)
+        assertEquals("only the baby phone records", 1, audio.activeRecordingConfigurations.size)
+        repeat(8) { assertTrue("the parent is heard without the button", heard() < -60); Thread.sleep(250) }
+        repeat(2) {
+            parent.on { (parent.monitor as ParentMonitor).talk("p", true) }
+            eventually("baby phone plays the parent") { baby.state().listeners.single().talking }
+            eventually("microphone of the parent phone is on") { audio.activeRecordingConfigurations.size == 2 }
+            eventually("the voice arrives", 10) { heard() > -40 }
+            eventually("own voice is shown", 5) { seen().level > -40 }
+            assertTrue("volume of the baby phone", audio.getStreamVolume(AudioManager.STREAM_MUSIC) > 0)
+            parent.on { (parent.monitor as ParentMonitor).talk("p", false) }
+            eventually("talking ends") { !baby.state().listeners.single().talking }
+            eventually("microphone is off again") { audio.activeRecordingConfigurations.size == 1 }
+            eventually("silence") { heard() < -60 }
+            eventually("old volume") { audio.getStreamVolume(AudioManager.STREAM_MUSIC) == 0 }
+        }
 
         parent.on { (parent.monitor as ParentMonitor).sound("p", true, "pink", 10, 0) }
         eventually("sound plays") { baby.state().soundOn }
@@ -193,6 +218,18 @@ class EndToEndTest {
         assertTrue("alarm after $took ms", took in 11_000..20_000)
         baby.start(babyPair)
         eventually("recovers by itself") { parent.state().run { !ringing || problems.none { it.reason == AlarmReason.CONNECTION } } && seen().health == LinkHealth.OK }
+
+        // Stopped on purpose: a short gentle hint, never the alarm.
+        baby.stop(byUser = true)
+        eventually("hint", 5) { parent.state().run { ringing && problems.single().reason == AlarmReason.STOPPED } }
+        val end = SystemClock.elapsedRealtime() + 25_000
+        while (SystemClock.elapsedRealtime() < end) {
+            assertTrue("alarm after a normal stop", parent.state().problems.none { it.reason.urgent })
+            Thread.sleep(250)
+        }
+        assertFalse("becomes quiet by itself", parent.state().ringing)
+        baby.start(babyPair)
+        eventually("works again after a new start") { parent.state().problems.isEmpty() && seen().health == LinkHealth.OK }
     }
 
     /** Needs root, which emulator images without Play Store offer. */

@@ -161,6 +161,21 @@ class LogicTest {
         assertEquals(1, book.ringing(300_002).size)
     }
 
+    @Test fun gentleHintsEndByThemselves() {
+        val book = AlarmBook(300_000, 20_000)
+        book.set("a", AlarmReason.STOPPED, true)
+        assertEquals(1, book.ringing(1000).size)
+        assertEquals(1, book.ringing(20_999).size)
+        assertTrue(book.ringing(21_000).isEmpty())
+        book.set("a", AlarmReason.STOPPED, true)
+        assertTrue("does not start again", book.ringing(400_000).isEmpty())
+        assertEquals("but stays visible", 1, book.active().size)
+        book.set("a", AlarmReason.CONNECTION, true)
+        assertEquals("a real alarm goes on", 1, book.ringing(500_000).size)
+        assertEquals(1, book.ringing(900_000).size)
+        assertEquals(listOf(AlarmReason.CONNECTION, AlarmReason.MICROPHONE, AlarmReason.BABY_HOT), AlarmReason.entries.filter { it.urgent })
+    }
+
     @Test fun batteryWarnsOncePerLimit() {
         val b = BatteryWatch()
         val warned = (100 downTo 1).filter { b.update(it, false) }

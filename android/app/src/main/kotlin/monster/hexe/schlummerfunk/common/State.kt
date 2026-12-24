@@ -29,6 +29,8 @@ data class Settings(
     val alarmSeconds: Int = 30,
     val watchdog: Boolean = true,
     val forceSpeaker: Boolean = true,
+    /** Percent of the loudest possible alarm, no matter how loud the alarm clock is set. */
+    val alarmVolume: Int = 40,
     // Baby phone
     val allowVideo: Boolean = true,
     val soundFile: String = "",

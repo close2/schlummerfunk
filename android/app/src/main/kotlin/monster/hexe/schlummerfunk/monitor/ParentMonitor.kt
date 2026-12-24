@@ -23,6 +23,7 @@ import monster.hexe.schlummerfunk.protocol.Ctl
 import monster.hexe.schlummerfunk.protocol.LinkHealth
 import monster.hexe.schlummerfunk.protocol.LinkWatch
 import monster.hexe.schlummerfunk.protocol.Live
+import monster.hexe.schlummerfunk.protocol.MicMeter
 import monster.hexe.schlummerfunk.protocol.NoiseGate
 import monster.hexe.schlummerfunk.protocol.PROTOCOL_MIN_VERSION
 import monster.hexe.schlummerfunk.protocol.PROTOCOL_VERSION
@@ -48,6 +49,8 @@ class ParentMonitor(
     private val store: Store,
     private val signaling: Signaling,
     private val log: EventLog,
+    /** Continues after the system has ended the app: a missing connection is then never just a wrong setup. */
+    private val resumed: Boolean = false,
     private val changed: () -> Unit,
 ) : Monitor {
     private val babies = LinkedHashMap<String, Baby>()
@@ -56,6 +59,7 @@ class ParentMonitor(
     private val player = AlarmPlayer(context)
     private val ownBattery = BatteryWatch()
     private var rtc: Rtc? = null
+    private val voice = MicMeter { SystemClock.elapsedRealtime() }
     private var ticks = 0
     private var beat = 0
     var ringing: List<Pair<String, AlarmReason>> = emptyList()
@@ -65,11 +69,11 @@ class ParentMonitor(
     private val settings get() = store.data.settings
 
     override fun start() {
-        rtc = Rtc(context, Role.PARENT)
+        rtc = Rtc(context, Role.PARENT) { pcm, rate, channels -> voice.onSamples(pcm, rate, channels) }
         onPairsChanged()
     }
 
-    override fun stop() {
+    override fun stop(byUser: Boolean) {
         babies.values.forEach { it.close() }
         babies.clear()
         player.stop()
@@ -167,11 +171,11 @@ class ParentMonitor(
     private fun ring(now: Long) {
         ringing = alarms.ringing(now)
         val tone = when {
-            now < testUntil || ringing.any { it.second != AlarmReason.NOISE && it.second != AlarmReason.MOTION } -> AlarmPlayer.Tone.ALARM
+            now < testUntil || ringing.any { it.second.urgent } -> AlarmPlayer.Tone.ALARM
             ringing.isNotEmpty() -> AlarmPlayer.Tone.CHIME
             else -> AlarmPlayer.Tone.NONE
         }
-        player.play(tone, settings.forceSpeaker)
+        player.play(tone, settings, gradually = now >= testUntil)
     }
 
     override fun fill(state: UiState) = state.copy(
@@ -183,7 +187,7 @@ class ParentMonitor(
     private inner class Baby(val id: String) : ParentLink.Actions, Session.Listener {
         val link = ParentLink(this)
         var session: Session? = null
-        private val watch = LinkWatch(SystemClock.elapsedRealtime())
+        private var watch = LinkWatch(SystemClock.elapsedRealtime())
         private val battery = BatteryWatch()
         private val gate = NoiseGate()
         private val helloSequence = SignalSequence()
@@ -205,6 +209,8 @@ class ParentMonitor(
         private var everConnected = false
         private var talkSource: AudioSource? = null
         private var talkSince = 0L
+        private var voiceLevel = -96f
+        private var loudest = -96f
         private var talkTrack: AudioTrack? = null
         private var audio: AudioTrack? = null
         private var video: VideoTrack? = null
@@ -248,14 +254,20 @@ class ParentMonitor(
             if (signal.to != s.sid) return
             when (signal.k) {
                 Signal.BYE -> {
-                    stopped = true
-                    Diag.log("session ended by the baby phone")
+                    Diag.log("session ended by the baby phone, ${signal.why}")
+                    if (signal.why == Signal.BY_USER) {
+                        stopped = true
+                        alarms.forget(id) // for example "not charging": it was unplugged first
+                    }
                     link.onBye(SystemClock.elapsedRealtime())
                 }
                 Signal.OFFER -> {
                     if (!signal.compatible || signal.sdp == null) { outdated = true; return }
                     outdated = false
-                    stopped = false
+                    if (stopped) { // it has been started again and gets the same time to connect as at the beginning
+                        stopped = false
+                        watch = LinkWatch(SystemClock.elapsedRealtime())
+                    }
                     if (link.onOffer(SystemClock.elapsedRealtime(), signal.to)) s.onSignal(signal)
                 }
                 else -> if (signal.sid == s.peerSid || s.peerSid == null) s.onSignal(signal)
@@ -281,7 +293,11 @@ class ParentMonitor(
                     everConnected = true
                 }
             }
-            alarms.set(id, AlarmReason.CONNECTION, health == LinkHealth.LOST)
+            val lost = health == LinkHealth.LOST && !stopped
+            alarms.set(id, AlarmReason.STOPPED, stopped)
+            alarms.set(id, AlarmReason.CONNECTION, lost && (everConnected || resumed))
+            alarms.set(id, AlarmReason.NOT_CONNECTED, lost && !everConnected && !resumed)
+            if (talkTrack != null) voiceLevel = voice.takeLevel().also { loudest = maxOf(loudest, it) }
             if (health != LinkHealth.OK && level > -96f) { level = -96f; applyVolume() }
         }
 
@@ -401,6 +417,10 @@ class ParentMonitor(
                 talkSource = source
                 talkTrack = track
                 talkSince = SystemClock.elapsedRealtime()
+                voice.reset()
+                voiceLevel = -96f
+                loudest = -96f
+                rtc!!.setMicrophone(true)
                 s!!.send(Ctl(Ctl.TALK, on = true))
                 s.setTalk(track)
             } else endTalk()
@@ -412,6 +432,8 @@ class ParentMonitor(
             if (talkTrack == null) return
             session?.send(Ctl(Ctl.TALK, on = false))
             session?.setTalk(null)
+            rtc?.setMicrophone(false)
+            Diag.log("talked for ${SystemClock.elapsedRealtime() - talkSince} ms, loudest $loudest dB")
             talkTrack?.dispose(); talkTrack = null
             talkSource?.dispose(); talkSource = null
         }
@@ -455,7 +477,8 @@ class ParentMonitor(
 
         fun state(): BabyState {
             val now = SystemClock.elapsedRealtime()
-            return BabyState(id, name, health, if (watchedUntil > 0) ((now - watchedUntil) / 1000).toInt() else 0, route, level, gate.open,
+            return BabyState(id, name, health, if (watchedUntil > 0) ((now - watchedUntil) / 1000).toInt() else 0, route,
+                if (talkTrack != null) voiceLevel else level, talkTrack == null && gate.open,
                 latest.bat, latest.chg, micOk, stopped, outdated, videoAllowed, latest.video == true, videoWidth, videoHeight,
                 latest.sound == true, hasFile, talkTrack != null)
         }

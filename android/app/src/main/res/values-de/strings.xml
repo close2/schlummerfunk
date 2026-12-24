@@ -37,7 +37,7 @@
     <string name="start">Überwachung starten</string>
     <string name="stop">Beenden</string>
     <string name="stop_question">Überwachung beenden?</string>
-    <string name="stop_warning">Auf den Elternhandys ertönt dann ein Alarm.</string>
+    <string name="stop_warning">Die Elternhandys geben kurz einen leisen Hinweis.</string>
     <string name="stop_warning_parent">Du wirst dann nicht mehr gewarnt.</string>
     <string name="cancel">Abbrechen</string>
     <string name="ok">OK</string>
@@ -121,8 +121,8 @@
     <string name="warn_after">Warnung nach %1$d s ohne Verbindung</string>
     <string name="alarm_after">Alarm nach %1$d s ohne Verbindung</string>
     <string name="watchdog">Alarm, wenn das System die App beendet</string>
-    <string name="force_speaker">Alarm immer laut am Handylautsprecher</string>
-    <string name="force_speaker_text">Auch mit Kopfhörern oder leiser Alarmlautstärke.</string>
+    <string name="force_speaker">Alarm immer über den Handy-Lautsprecher</string>
+    <string name="force_speaker_text">Auch mit Kopfhörern oder wenn die Wecker-Lautstärke des Handys niedriger ist.</string>
     <string name="night_screen">Nachtbildschirm beim Laden</string>
     <string name="night_screen_text">Der Bildschirm bleibt an, aber schwarz. So legt Android die App nicht schlafen und installiert nachts kaum Updates.</string>
     <string name="allow_video">Video erlauben</string>
@@ -149,9 +149,8 @@
     <string name="check_notifications">Benachrichtigungen erlaubt</string>
     <string name="check_notifications_text">Ohne sie kann kein Alarm erscheinen.</string>
     <string name="check_camera">Kamera erlaubt</string>
-    <string name="check_missing">Fehlt noch: %s</string>
     <string name="check_battery">Keine Akku-Optimierung</string>
-    <string name="check_battery_text">In der Liste „Alle Apps“ wählen, dann schlummerfunk, dann „Nicht optimieren“.</string>
+    <string name="check_battery_text">Sonst beendet das System die App vielleicht in der Nacht.</string>
     <string name="check_saver">Energiesparmodus ist aus</string>
     <string name="check_exact">Genaue Alarme erlaubt</string>
     <string name="check_exact_text">Nötig für den Alarm, wenn das System die App beendet.</string>
@@ -192,4 +191,17 @@
     <string name="log_video_off">Video unterbrochen</string>
     <string name="log_talk">Hat zum Baby gesprochen</string>
     <string name="log_paired">Gekoppelt</string>
+    <string name="alarm_not_connected">Das Babyhandy wurde nicht gefunden</string>
+    <string name="alarm_volume">Alarm-Lautstärke: %1$d %%</string>
+    <string name="bad_mic">Das Mikrofon ist nicht erlaubt</string>
+    <string name="bad_mic_parent">Um mit dem Baby zu sprechen, das Mikrofon erlauben</string>
+    <string name="bad_camera">Die Kamera ist nicht erlaubt</string>
+    <string name="bad_notifications">Benachrichtigungen sind nicht erlaubt</string>
+    <string name="bad_battery">Die Akku-Optimierung ist eingeschaltet</string>
+    <string name="bad_saver">Der Energiesparmodus ist eingeschaltet</string>
+    <string name="bad_exact">Genaue Alarme sind nicht erlaubt</string>
+    <string name="bad_fullscreen">Alarme erscheinen nicht auf dem Sperrbildschirm</string>
+    <string name="bad_dnd">„Bitte nicht stören“ blockiert Alarme</string>
+    <string name="bad_volume">Die Wecker-Lautstärke des Handys ist niedrig</string>
+    <string name="bad_charging">Dieses Handy lädt nicht</string>
 </resources>

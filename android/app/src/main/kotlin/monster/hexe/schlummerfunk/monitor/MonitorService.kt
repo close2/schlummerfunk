@@ -121,7 +121,7 @@ class MonitorService : Service(), Signaling.Listener {
                 }
                 if (stored.role == Role.PARENT && foreground(Role.PARENT, false)) scope.launch {
                     if (monitor == null) {
-                        startMonitor(Role.PARENT)
+                        startMonitor(Role.PARENT, resumed = true)
                         Diag.log("resumed, watchdog=$watch")
                         (monitor as? ParentMonitor)?.let { if (watch) it.watchdogFired() else log.add(LogKind.WATCHDOG) }
                     }
@@ -164,7 +164,7 @@ class MonitorService : Service(), Signaling.Listener {
 
     // Monitor thread
 
-    private fun startMonitor(role: Role) {
+    private fun startMonitor(role: Role, resumed: Boolean = false) {
         if (monitor != null) return
         Diag.log("start as $role")
         running = true
@@ -172,7 +172,7 @@ class MonitorService : Service(), Signaling.Listener {
         awake.on()
         val s = openSignaling(role)
         val m = if (role == Role.BABY) BabyMonitor(this, scope, store, s, networks, log) { dirty = true }
-            else ParentMonitor(this, scope, store, s, log) { dirty = true }
+            else ParentMonitor(this, scope, store, s, log, resumed) { dirty = true }
         monitor = m
         log.add(LogKind.STARTED)
         m.start()
@@ -183,7 +183,7 @@ class MonitorService : Service(), Signaling.Listener {
     private fun stopMonitor() {
         val m = monitor ?: return
         Diag.log("stop")
-        m.stop()
+        m.stop(byUser = true)
         monitor = null
         running = false
         store.update { it.copy(running = false) }
@@ -306,7 +306,7 @@ class MonitorService : Service(), Signaling.Listener {
             is Command.Save -> {
                 val s = command.settings
                 store.update { it.copy(settings = s.copy(warnSeconds = s.warnSeconds.coerceIn(5, 60),
-                    alarmSeconds = s.alarmSeconds.coerceIn(maxOf(15, s.warnSeconds), 300))) }
+                    alarmVolume = s.alarmVolume.coerceIn(10, 100), alarmSeconds = s.alarmSeconds.coerceIn(maxOf(15, s.warnSeconds), 300))) }
                 relayKeyRejected = false
                 monitor?.onSettings(store.data.settings)
             }
@@ -351,7 +351,7 @@ class MonitorService : Service(), Signaling.Listener {
         if (!on) return
         val player = AlarmPlayer(this)
         testPlayer = player
-        player.play(AlarmPlayer.Tone.ALARM, store.data.settings.forceSpeaker)
+        player.play(AlarmPlayer.Tone.ALARM, store.data.settings, gradually = false)
         scope.launch { delay(5000); player.stop() }
     }
 
@@ -482,7 +482,7 @@ class MonitorService : Service(), Signaling.Listener {
         } else when {
             state.babies.isEmpty() -> getString(R.string.status_no_pairs)
             else -> state.babies.joinToString { b ->
-                b.name + ": " + getString(when (b.health) {
+                b.name + ": " + getString(if (b.stopped) R.string.baby_stopped else when (b.health) {
                     LinkHealth.OK -> R.string.health_ok
                     LinkHealth.WAITING -> R.string.health_waiting
                     LinkHealth.WARNING -> R.string.health_warning
@@ -513,7 +513,9 @@ class MonitorService : Service(), Signaling.Listener {
         manager.notify(ID_ALARM, Notification.Builder(this, CHANNEL_ALARM).setSmallIcon(R.drawable.ic_status)
             .setContentTitle(getString(R.string.alarm_title)).setContentText(reasons.joinToString { getString(alarmText(it)) })
             .setCategory(Notification.CATEGORY_ALARM).setVisibility(Notification.VISIBILITY_PUBLIC).setOngoing(true)
-            .setContentIntent(screen).setFullScreenIntent(screen, true)
+            .setContentIntent(screen)
+            // Small things do not light up a dark bedroom.
+            .apply { if (reasons.any { it.urgent || it == AlarmReason.NOISE || it == AlarmReason.MOTION }) setFullScreenIntent(screen, true) }
             .addAction(Notification.Action.Builder(null, getString(R.string.silence), silence).build()).build())
     }
 
@@ -576,6 +578,8 @@ class MonitorService : Service(), Signaling.Listener {
 
         fun alarmText(reason: AlarmReason): Int = when (reason) {
             AlarmReason.CONNECTION -> R.string.alarm_connection
+            AlarmReason.NOT_CONNECTED -> R.string.alarm_not_connected
+            AlarmReason.STOPPED -> R.string.baby_stopped
             AlarmReason.MICROPHONE -> R.string.alarm_microphone
             AlarmReason.NOISE -> R.string.alarm_noise
             AlarmReason.MOTION -> R.string.alarm_motion

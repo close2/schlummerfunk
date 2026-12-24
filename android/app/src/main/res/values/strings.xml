@@ -38,7 +38,7 @@
     <string name="start">Start monitoring</string>
     <string name="stop">Stop</string>
     <string name="stop_question">Stop monitoring?</string>
-    <string name="stop_warning">The parent phones will sound an alarm.</string>
+    <string name="stop_warning">The parent phones chime briefly.</string>
     <string name="stop_warning_parent">You will no longer be warned.</string>
     <string name="cancel">Cancel</string>
     <string name="ok">OK</string>
@@ -122,8 +122,8 @@
     <string name="warn_after">Warning after %1$d s without connection</string>
     <string name="alarm_after">Alarm after %1$d s without connection</string>
     <string name="watchdog">Alarm if the system closes the app</string>
-    <string name="force_speaker">Alarm always loud on the phone speaker</string>
-    <string name="force_speaker_text">Even with headphones or a low alarm volume.</string>
+    <string name="force_speaker">Alarm always on the phone speaker</string>
+    <string name="force_speaker_text">Even with headphones, or if the alarm volume of the phone is lower.</string>
     <string name="night_screen">Night screen while charging</string>
     <string name="night_screen_text">The screen stays on, but black. This keeps Android from putting the app to sleep, and from most updates at night.</string>
     <string name="allow_video">Allow video</string>
@@ -150,9 +150,8 @@
     <string name="check_notifications">Notifications allowed</string>
     <string name="check_notifications_text">Without them no alarm can appear.</string>
     <string name="check_camera">Camera allowed</string>
-    <string name="check_missing">Missing: %s</string>
     <string name="check_battery">No battery optimisation</string>
-    <string name="check_battery_text">Choose “All apps” in the list, then schlummerfunk, then “Not optimised”.</string>
+    <string name="check_battery_text">Otherwise the system may stop the app at night.</string>
     <string name="check_saver">Battery saver is off</string>
     <string name="check_exact">Exact alarms allowed</string>
     <string name="check_exact_text">Needed for the alarm if the system closes the app.</string>
@@ -193,4 +192,17 @@
     <string name="log_video_off">Video interrupted</string>
     <string name="log_talk">Spoke to the baby</string>
     <string name="log_paired">Paired</string>
+    <string name="alarm_not_connected">The baby phone was not found</string>
+    <string name="alarm_volume">Alarm volume: %1$d %%</string>
+    <string name="bad_mic">The microphone is not allowed</string>
+    <string name="bad_mic_parent">To talk to your baby, allow the microphone</string>
+    <string name="bad_camera">The camera is not allowed</string>
+    <string name="bad_notifications">Notifications are not allowed</string>
+    <string name="bad_battery">Battery optimisation is on</string>
+    <string name="bad_saver">Battery saver is on</string>
+    <string name="bad_exact">Exact alarms are not allowed</string>
+    <string name="bad_fullscreen">Alarms cannot appear on the lock screen</string>
+    <string name="bad_dnd">“Do not disturb” blocks alarms</string>
+    <string name="bad_volume">The alarm volume of the phone is low</string>
+    <string name="bad_charging">This phone is not charging</string>
 </resources>

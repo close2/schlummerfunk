@@ -35,6 +35,8 @@ data class Signal(
     val mid: String? = null,
     val mline: Int? = null,
     val pub: String? = null,
+    /** Of a `bye`: [BY_USER] if somebody has ended the monitoring on purpose. */
+    val why: String? = null,
 ) {
     val compatible: Boolean get() = v >= PROTOCOL_MIN_VERSION && min <= PROTOCOL_VERSION
 
@@ -45,6 +47,7 @@ data class Signal(
         const val CANDIDATE = "cand"
         const val RESTART = "restart"
         const val BYE = "bye"
+        const val BY_USER = "user"
         const val PAIR_REQUEST = "pair-req"
         const val PAIR_OK = "pair-ok"
         const val PAIR_NO = "pair-no"

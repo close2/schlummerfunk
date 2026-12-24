@@ -15,7 +15,7 @@ import org.webrtc.PeerConnectionFactory
 import org.webrtc.audio.JavaAudioDeviceModule
 
 /** The WebRTC engine with audio settings that suit a baby monitor instead of a phone call. */
-class Rtc(context: Context, role: Role, onSamples: ((ByteArray, Int, Int) -> Unit)? = null) {
+class Rtc(context: Context, role: Role, onPlayed: ((ByteArray, Int, Int) -> Unit)? = null, onSamples: ((ByteArray, Int, Int) -> Unit)? = null) {
     val egl: EglBase
     val factory: PeerConnectionFactory
     private val audio: JavaAudioDeviceModule
@@ -33,6 +33,11 @@ class Rtc(context: Context, role: Role, onSamples: ((ByteArray, Int, Int) -> Uni
             // Media, not voice call: loudspeaker or headphones, media volume, and the screen may be off.
             .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+            .setPlaybackSamplesReadyCallback { s -> onPlayed?.invoke(s.data, s.sampleRate, s.channelCount) }
+            .setAudioBufferCallback { buffer, _, _, _, bytes, time ->
+                if (role == Role.PARENT && bytes > 0) parentVoice?.invoke(buffer)
+                time
+            }
             .setSamplesReadyCallback { s -> onSamples?.invoke(s.data, s.sampleRate, s.channelCount) }
             .setAudioRecordErrorCallback(object : JavaAudioDeviceModule.AudioRecordErrorCallback {
                 override fun onWebRtcAudioRecordInitError(message: String?) = Diag.log("microphone init: $message")
@@ -47,12 +52,18 @@ class Rtc(context: Context, role: Role, onSamples: ((ByteArray, Int, Int) -> Uni
                 override fun onWebRtcAudioTrackError(message: String?) = Diag.log("playback: $message")
             })
             .createAudioDeviceModule()
+        // WebRTC opens the microphone as soon as phones are connected, and gives up for good if that fails.
+        // On the parent phone it must be off, and the permission may come later.
+        if (role == Role.PARENT) setMicrophone(false)
         factory = PeerConnectionFactory.builder()
             .setAudioDeviceModule(audio)
             .setVideoEncoderFactory(DefaultVideoEncoderFactory(egl.eglBaseContext, true, true))
             .setVideoDecoderFactory(DefaultVideoDecoderFactory(egl.eglBaseContext))
             .createPeerConnectionFactory()
     }
+
+    /** Opens or closes the microphone at once. While it is closed, WebRTC sends silence. */
+    fun setMicrophone(on: Boolean) = audio.setAudioRecordEnabled(on)
 
     fun dispose() {
         factory.dispose()
@@ -61,6 +72,9 @@ class Rtc(context: Context, role: Role, onSamples: ((ByteArray, Int, Int) -> Uni
     }
 
     companion object {
+        /** For tests: replaces what the microphone of a parent phone hears. */
+        @Volatile var parentVoice: ((java.nio.ByteBuffer) -> Unit)? = null
+
         /** No processing: no noise suppression that swallows breathing, no automatic gain that pumps up silence. */
         fun babyAudioConstraints() = MediaConstraints().apply {
             for (k in listOf("googEchoCancellation", "googAutoGainControl", "googNoiseSuppression", "googHighpassFilter"))

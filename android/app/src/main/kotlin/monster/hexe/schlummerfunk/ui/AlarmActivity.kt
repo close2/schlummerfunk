@@ -19,9 +19,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -32,7 +29,6 @@ import kotlinx.coroutines.delay
 import monster.hexe.schlummerfunk.R
 import monster.hexe.schlummerfunk.common.Command
 import monster.hexe.schlummerfunk.monitor.MonitorService
-import monster.hexe.schlummerfunk.protocol.AlarmReason
 
 /** Wakes the screen, also on the lock screen. The sound comes from the monitoring process. */
 class AlarmActivity : ComponentActivity() {
@@ -47,15 +43,9 @@ class AlarmActivity : ComponentActivity() {
         setContent {
             AppTheme {
                 val state by client.state.collectAsState()
-                var bright by remember { mutableStateOf(true) }
-                // One change per second: noticeable, but slow enough for people with photosensitive epilepsy.
-                LaunchedEffect(Unit) { while (true) { delay(1000); bright = !bright } }
                 LaunchedEffect(state.loaded, state.ringing) { if (state.loaded && !state.ringing) { delay(500); finish() } }
-                val urgent = state.problems.any { it.reason != AlarmReason.NOISE && it.reason != AlarmReason.MOTION }
-                LaunchedEffect(urgent) {
-                    window.attributes = window.attributes.apply { screenBrightness = if (urgent) 1f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE }
-                }
-                Column(Modifier.fillMaxSize().background(if (urgent && bright) Color(0xFFB3261E) else MaterialTheme.colorScheme.background).safeDrawingPadding(),
+                val urgent = state.problems.any { it.reason.urgent }
+                Column(Modifier.fillMaxSize().background(if (urgent) Color(0xFF7A1F1A) else MaterialTheme.colorScheme.background).safeDrawingPadding(),
                     Arrangement.spacedBy(24.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
                     state.problems.forEach { p ->
                         val name = state.babies.find { it.id == p.source }?.name

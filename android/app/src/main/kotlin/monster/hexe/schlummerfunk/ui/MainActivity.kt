@@ -48,6 +48,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -229,10 +230,12 @@ class MainActivity : ComponentActivity() {
             OutlinedButton({ stopping = true }, Modifier.fillMaxWidth()) { Text(stringResource(R.string.stop)) }
         } else {
             if (state.settings.checkUpdates) UpdateHint()
-            val problems = checks(this, state).filter { !it.ok && it.title != R.string.check_connection }
+            // Settings change outside of the app.
+            val round by produceState(0) { while (true) { delay(1000); value++ } }
+            val problems = remember(round, state) { checks(this, state) }.filter { !it.ok && it.title != R.string.check_connection }
             if (pairs.isNotEmpty()) Button({ if (problems.any { it.required && it.permission == null }) go(Screen.CHECK) else start(true) },
                 Modifier.fillMaxWidth().heightIn(min = 72.dp)) { Text(stringResource(R.string.start), style = MaterialTheme.typography.titleLarge) }
-            problems.forEach { Small(stringResource(R.string.check_missing, stringResource(it.title)), if (it.required) Bad else Warn) }
+            if (problems.isNotEmpty()) Section { problems.forEach { CheckRow(it, ::requestPermission) } }
         }
         OutlinedButton({ go(Screen.CHECK) }, Modifier.fillMaxWidth()) { Text(stringResource(R.string.check)) }
         Section(stringResource(R.string.pairs)) {

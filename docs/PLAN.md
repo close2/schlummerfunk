@@ -27,6 +27,9 @@ Retrying never stops; the longest pause is 15 seconds.
 
 Heartbeat every 2 s: warning after 10 s without one, alarm after 30 s. Missing audio packets count like a missing heartbeat.
 Also: silenced or dead microphone, low battery on either phone, unplugged charger, overheating.
+The alarm must not wake the baby without need. Only a lost connection, a dead microphone and an overheated phone ring the real alarm,
+which rises from quiet to the volume set in the app within 30 s. Batteries and the like chime softly. A baby phone that
+was stopped on purpose, or was never found since the start, chimes for 20 s only.
 A watchdog in the system alarm manager sounds if the app itself dies.
 
 ## Staying awake

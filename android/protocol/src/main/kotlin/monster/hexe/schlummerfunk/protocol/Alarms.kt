@@ -2,20 +2,28 @@ package monster.hexe.schlummerfunk.protocol
 
 import kotlinx.serialization.Serializable
 
+/**
+ * [urgent]: the baby cannot be heard, this may wake the parents. Everything else gets a gentle chime.
+ * [repeats]: rings again some minutes after it was silenced. [brief]: becomes quiet by itself.
+ */
 @Serializable
-enum class AlarmReason(val repeats: Boolean) {
-    /** No heartbeat or no sound from the baby phone. */
-    CONNECTION(true),
+enum class AlarmReason(val urgent: Boolean = false, val repeats: Boolean = false, val brief: Boolean = false) {
+    /** The connection worked and is gone: no heartbeat or no sound from the baby phone. */
+    CONNECTION(urgent = true, repeats = true),
     /** The microphone delivers nothing, or only digital silence. */
-    MICROPHONE(true),
-    NOISE(false),
-    MOTION(false),
-    BABY_BATTERY(false),
-    BABY_UNPLUGGED(false),
-    BABY_HOT(false),
-    PARENT_BATTERY(false),
-    /** The app on this phone was killed and has restarted itself. */
-    WATCHDOG(false),
+    MICROPHONE(urgent = true, repeats = true),
+    BABY_HOT(urgent = true),
+    /** There was no connection since the start: somebody is setting things up and holds the phone. */
+    NOT_CONNECTED(brief = true),
+    /** Somebody has pressed "stop" on the baby phone. */
+    STOPPED(brief = true),
+    NOISE,
+    MOTION,
+    BABY_BATTERY,
+    BABY_UNPLUGGED,
+    PARENT_BATTERY,
+    /** The app on this phone was killed and has restarted itself. If the connection does not return, that rings, too. */
+    WATCHDOG,
 }
 
 enum class LinkHealth { WAITING, OK, WARNING, LOST }
@@ -47,8 +55,8 @@ class LinkWatch(private val startedAt: Long) {
  * Remembers which problems exist and which of them the user has silenced.
  * A silenced connection or microphone problem rings again after [repeatMs] if it still exists.
  */
-class AlarmBook(private val repeatMs: Long = 5 * 60_000L) {
-    private class Entry(var silencedAt: Long? = null)
+class AlarmBook(private val repeatMs: Long = 5 * 60_000L, private val briefMs: Long = 20_000L) {
+    private class Entry(var silencedAt: Long? = null, var since: Long? = null)
 
     private val entries = LinkedHashMap<Pair<String, AlarmReason>, Entry>()
 
@@ -69,6 +77,8 @@ class AlarmBook(private val repeatMs: Long = 5 * 60_000L) {
     fun forget(source: String) = entries.keys.removeAll { it.first == source }
 
     fun ringing(now: Long): List<Pair<String, AlarmReason>> = entries.mapNotNull { (key, entry) ->
+        val since = entry.since ?: now.also { entry.since = it }
+        if (key.second.brief && entry.silencedAt == null && now - since >= briefMs) entry.silencedAt = now
         val silenced = entry.silencedAt
         if (silenced != null && key.second.repeats && now - silenced >= repeatMs) entry.silencedAt = null
         key.takeIf { entry.silencedAt == null }

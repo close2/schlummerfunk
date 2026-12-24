@@ -3,7 +3,6 @@ package monster.hexe.schlummerfunk.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -104,7 +103,7 @@ private fun BabyCard(baby: BabyState, want: Want, client: Client, requestMic: ()
         Text(if (baby.health == LinkHealth.OK) "$status · ${routeText(baby.route)}" else status, color = healthColor(baby.health),
             style = MaterialTheme.typography.titleLarge)
         if (baby.health != LinkHealth.OK && baby.secondsSilent > 5) Small(stringResource(R.string.silent_for, baby.secondsSilent))
-        if (baby.stopped) Text(stringResource(R.string.baby_stopped), color = Bad)
+        if (baby.stopped) Text(stringResource(R.string.baby_stopped), color = Warn)
         if (baby.outdated) Text(stringResource(R.string.outdated), color = Bad)
         LevelBar(baby.level, baby.noisy)
         if (!baby.micOk) Text(stringResource(R.string.alarm_microphone), color = Bad)
@@ -146,10 +145,16 @@ private fun TalkButton(baby: BabyState, enabled: Boolean, client: Client, reques
     Box(modifier.heightIn(min = 64.dp).clip(RoundedCornerShape(32.dp)).background(if (enabled) color else MaterialTheme.colorScheme.surfaceVariant)
         .pointerInput(baby.id, enabled) {
             if (enabled) awaitEachGesture {
-                awaitFirstDown()
+                awaitFirstDown().consume()
                 if (requestMic()) {
                     client.send(Command.Talk(baby.id, true))
-                    try { waitForUpOrCancellation() } finally { client.send(Command.Talk(baby.id, false)) }
+                    try {
+                        // A finger never lies quite still: keep the page from scrolling, which would end the talk.
+                        do {
+                            val event = awaitPointerEvent()
+                            event.changes.forEach { it.consume() }
+                        } while (event.changes.any { it.pressed })
+                    } finally { client.send(Command.Talk(baby.id, false)) }
                 }
             }
         }, contentAlignment = Alignment.Center) {

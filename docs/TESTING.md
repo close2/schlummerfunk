@@ -33,6 +33,9 @@ Test the Pixel and the Samsung in both roles. The parent phone **unplugged, lyin
 | Call the baby phone | alarm "microphone is not working"; sound returns after the call |
 | Call the parent phone | the call works; sound returns after the call |
 | Unplug the baby phone | alarm "no longer charging" |
+| Hold "Hold to talk" (the first time it asks for the microphone, then press again) | the bar shows your voice, the baby phone plays it even if its media volume is 0 |
+| Press "Stop" on the baby phone first | parent phone chimes softly for about 20 s, no alarm |
+| Start only the parent phone | after a minute a soft chime, no alarm |
 | Swipe the app away on the baby phone | sound continues |
 | Swipe the app away on the parent phone | sound continues |
 | Restart the baby phone | alarm on the parent phone, "Tap to resume" on the baby phone after unlocking |

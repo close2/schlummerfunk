@@ -37,7 +37,8 @@ import org.webrtc.VideoTrack
 /** What both roles have in common for the service. */
 interface Monitor {
     fun start()
-    fun stop()
+    /** [byUser]: on purpose, so nobody needs to be alarmed. */
+    fun stop(byUser: Boolean = false)
     /** Twice per second. */
     fun tick(now: Long)
     fun onSignal(id: String, signal: Signal)
@@ -70,6 +71,12 @@ class BabyMonitor(
 
     private val mic = MicMeter { SystemClock.elapsedRealtime() }
     private val sound = SoundPlayer(context)
+    private val talkVolume = TalkVolume(context)
+    /** What this phone plays: the voice of the parents. */
+    private val played = MicMeter { SystemClock.elapsedRealtime() }
+    var playedLevel = SILENCE_DB
+        private set
+    private var loudest = SILENCE_DB
     private val sessions = LinkedHashMap<String, Listener>()
     private var rtc: Rtc? = null
     private var audioSource: AudioSource? = null
@@ -102,7 +109,7 @@ class BabyMonitor(
     }
 
     private fun build() {
-        val r = Rtc(context, Role.BABY) { pcm, rate, channels -> mic.onSamples(pcm, rate, channels) }
+        val r = Rtc(context, Role.BABY, onPlayed = { pcm, rate, channels -> played.onSamples(pcm, rate, channels) }) { pcm, rate, channels -> mic.onSamples(pcm, rate, channels) }
         rtc = r
         audioSource = r.factory.createAudioSource(Rtc.babyAudioConstraints())
         audioTrack = r.factory.createAudioTrack("sound", audioSource)
@@ -116,9 +123,10 @@ class BabyMonitor(
         rtc?.dispose(); rtc = null
     }
 
-    override fun stop() {
-        sessions.values.forEach { it.session.send(Signal(Signal.BYE, 1, 1, it.session.sid, it.session.peerSid)) }
+    override fun stop(byUser: Boolean) {
+        sessions.values.forEach { it.session.send(Signal(Signal.BYE, 1, 1, it.session.sid, it.session.peerSid, why = Signal.BY_USER.takeIf { byUser })) }
         tearDown()
+        talkVolume.off()
         sound.stop()
         val m = mapper
         router.execute { m?.closeAll() }
@@ -130,6 +138,7 @@ class BabyMonitor(
         Diag.log("session with parent closed: $why")
         if (l.announced) log.add(LogKind.LEFT, l.pair.name)
         l.session.close()
+        onTalking()
         applyWants()
         changed()
     }
@@ -222,6 +231,8 @@ class BabyMonitor(
     /** Four times per second, faster than [tick]. */
     fun sendLevel() {
         level = mic.takeLevel()
+        playedLevel = played.takeLevel()
+        loudest = maxOf(loudest, playedLevel)
         val message = Live(Live.LEVEL, db = level)
         sessions.values.forEach { it.session.send(message) }
     }
@@ -345,6 +356,7 @@ class BabyMonitor(
                 val on = message.on == true
                 if (on && !l.talking) log.add(LogKind.TALK, l.pair.name)
                 l.talking = on
+                onTalking()
                 l.remote?.setEnabled(on)
                 changed()
             }
@@ -357,6 +369,13 @@ class BabyMonitor(
         }
     }
 
+    private fun onTalking() {
+        if (sessions.values.any { it.talking }) {
+            loudest = SILENCE_DB
+            talkVolume.on()
+        } else if (talkVolume.off()) Diag.log("a parent has spoken, loudest $loudest dB")
+    }
+
     override fun onTracks(session: Session, audio: AudioTrack?, video: VideoTrack?) {}
 
     override fun onState(session: Session, connected: Boolean, failed: Boolean) {
@@ -366,6 +385,7 @@ class BabyMonitor(
             if (l.remote == null) l.remote = session.remoteAudio()?.apply { setEnabled(l.talking) }
         } else if (l.talking) { // nobody must be heard forever because "off" got lost
             l.talking = false
+            onTalking()
             l.remote?.setEnabled(false)
         }
         changed()
