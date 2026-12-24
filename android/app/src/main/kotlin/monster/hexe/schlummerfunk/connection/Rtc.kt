@@ -88,6 +88,9 @@ class Rtc(context: Context, role: Role, onPlayed: ((ByteArray, Int, Int) -> Unit
         @Volatile var parentVoice: ((java.nio.ByteBuffer) -> Unit)? = null
         @Volatile var babyVoice: ((java.nio.ByteBuffer) -> Unit)? = null
 
+        /** For tests: no direct connection, as between two difficult networks. */
+        @Volatile var onlyRelay = false
+
         /** No processing: no noise suppression that swallows breathing, no automatic gain that pumps up silence. */
         fun babyAudioConstraints() = MediaConstraints().apply {
             for (k in listOf("googEchoCancellation", "googAutoGainControl", "googNoiseSuppression", "googHighpassFilter"))
@@ -104,6 +107,7 @@ class Rtc(context: Context, role: Role, onPlayed: ((ByteArray, Int, Int) -> Unit
             PeerConnection.IceServer.builder(it.urls).setUsername(it.username.orEmpty()).setPassword(it.credential.orEmpty()).createIceServer()
         }).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+            if (onlyRelay) iceTransportsType = PeerConnection.IceTransportsType.RELAY
             bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
             rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE
             tcpCandidatePolicy = PeerConnection.TcpCandidatePolicy.DISABLED

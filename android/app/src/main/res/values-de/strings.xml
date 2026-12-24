@@ -135,7 +135,9 @@
     <string name="server_text">Gilt für Handys, die du ab jetzt koppelst. Leer: nur lokales Netz.</string>
     <string name="server_invalid">Muss mit wss:// beginnen</string>
     <string name="relay_key">Relay-Schlüssel</string>
-    <string name="relay_key_text">Vom Betreiber des Servers. Optional. Der Kopplungscode gibt ihn weiter.</string>
+    <string name="relay_key_invalid">Mindestens 16 Zeichen</string>
+    <string name="relay_missing">Dieser Server bietet kein Relay an</string>
+    <string name="relay_key_text">Vom Betreiber des Servers. Optional. Am besten am Babyhandy eingeben, es gibt ihn an die Elternhandys weiter.</string>
     <string name="device_name">Name dieses Handys</string>
     <string name="check_updates">Beim Start nach Updates suchen</string>
     <string name="update_available">Version %1$s ist verfügbar. Besser jetzt installieren als nachts.</string>

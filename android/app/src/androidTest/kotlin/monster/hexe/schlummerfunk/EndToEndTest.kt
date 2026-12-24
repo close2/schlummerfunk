@@ -103,13 +103,19 @@ class EndToEndTest {
                 else ParentMonitor(context, scope, store, signaling, log) {}
             monitor = m
             m.start()
-            signaling.add(pair.id, PairKeys(java.util.Base64.getDecoder().decode(pair.key)), "", null, pair.lan.mapNotNull(::parseHostPort))
+            signaling.add(pair.id, PairKeys(java.util.Base64.getDecoder().decode(pair.key)), pair.server, pair.relayKey.ifEmpty { null }, pair.lan.mapNotNull(::parseHostPort))
         }
 
         fun stop(byUser: Boolean = false) = on { monitor?.stop(byUser); monitor = null }
         override fun onSignal(id: String, signal: Signal) { if (id == Pairing.ID) pairing?.onSignal(signal) else monitor?.onSignal(id, signal) }
         override fun onReachable(id: String) { if (id == Pairing.ID) pairing?.onReachable() else monitor?.onReachable(id) }
-        override fun onStateChanged() {}
+        override fun onStateChanged() { monitor?.onIceServers() }
+
+        /** As if the key had been entered in the settings of this phone. */
+        fun enterKey(key: String) = on {
+            store.update { d -> d.copy(pairs = d.pairs.map { it.copy(relayKey = key) }) }
+            store.data.pairs.forEach { signaling.setRelayKey(it.id, key) }
+        }
         override fun onServerError(url: String, code: String) {}
     }
 
@@ -158,7 +164,7 @@ class EndToEndTest {
         eventually("service answers") { client.state.value.loaded }
         client.state.value.pairs.forEach { client.send(Command.RemovePair(it.id)) }
         client.send(Command.SetRole(null))
-        client.send(Command.Save(client.state.value.settings.copy(server = "", checkUpdates = false, nightScreen = false, warnSeconds = 5, alarmSeconds = 15)))
+        client.send(Command.Save(client.state.value.settings.copy(server = "", relayKey = "", checkUpdates = false, nightScreen = false, warnSeconds = 5, alarmSeconds = 15)))
         eventually("clean") { client.state.value.run { pairs.isEmpty() && role == null && settings.alarmSeconds == 15 } }
         context.startActivity(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
     }
@@ -166,6 +172,7 @@ class EndToEndTest {
     @After fun tearDown() {
         Rtc.parentVoice = null
         Rtc.babyVoice = null
+        Rtc.onlyRelay = false
         client.send(Command.Stop)
         eventually("service stops") { !client.state.value.running }
         phones.forEach { it.stop(); it.on { it.signaling.close() }; it.scope.cancel(); it.thread.quitSafely() }
@@ -255,6 +262,87 @@ class EndToEndTest {
         assertFalse("becomes quiet by itself", parent.state().ringing)
         baby.start(babyPair)
         eventually("works again after a new start") { parent.state().problems.isEmpty() && seen().health == LinkHealth.OK }
+    }
+
+    private val relayKey: String get() = InstrumentationRegistry.getArguments().getString("relayKey").orEmpty()
+
+    /** A real server with a relay, see emulator-test.sh. */
+    private fun relayServer(): String {
+        val url = InstrumentationRegistry.getArguments().getString("server").orEmpty()
+        assumeTrue("no server", url.isNotEmpty())
+        return url
+    }
+
+    /** Two phones that cannot reach each other at all, until the key for the relay is entered. */
+    @Test fun relayCarriesSoundAndVideo() {
+        val server = relayServer()
+        Rtc.onlyRelay = true
+        MonitorService.cameraReady = true
+        val baby = Phone(Role.BABY, "baby")
+        val parent = Phone(Role.PARENT, "parent")
+        val key = Crypto.randomBytes(32).toBase64()
+        baby.start(StoredPair("p", "Parent", Role.BABY, key, server))
+        parent.start(StoredPair("p", "Baby", Role.PARENT, key, server))
+        fun seen() = parent.state().babies.single()
+        eventually("server") { listOf(baby, parent).all { p -> p.on { p.signaling.relayOffered("p") == false } } }
+        val end = SystemClock.elapsedRealtime() + 10_000
+        while (SystemClock.elapsedRealtime() < end) {
+            assertTrue("connected without the relay", seen().health != LinkHealth.OK)
+            Thread.sleep(250)
+        }
+
+        baby.enterKey(relayKey)
+        parent.enterKey(relayKey)
+        val start = SystemClock.elapsedRealtime()
+        eventually("connected through the relay") { seen().health == LinkHealth.OK }
+        android.util.Log.i("schlummerfunk", "TEST relay works after ${SystemClock.elapsedRealtime() - start} ms")
+        eventually("route") { seen().route == Route.RELAY }
+
+        // From the baby: health needs its sound. A loud baby must be loud here.
+        fun tone(buffer: java.nio.ByteBuffer) {
+            for (i in 0 until buffer.capacity() / 2) { buffer.put(2 * i, 0); buffer.put(2 * i + 1, if (i % 16 < 8) 0x20 else 0xE0.toByte()) }
+        }
+        assertTrue("quiet room: ${seen().level}", seen().level < -40)
+        val room = Rtc.babyVoice
+        Rtc.babyVoice = ::tone
+        eventually("the baby is heard", 10) { seen().level > -40 }
+        Rtc.babyVoice = room
+
+        // To the baby.
+        fun heard() = baby.on { (baby.monitor as BabyMonitor).playedLevel }
+        Rtc.parentVoice = ::tone
+        parent.on { (parent.monitor as ParentMonitor).talk("p", true) }
+        eventually("the voice arrives", 10) { heard() > -40 }
+        parent.on { (parent.monitor as ParentMonitor).talk("p", false) }
+        eventually("silence") { heard() < -60 }
+
+        eventually("video allowed") { seen().videoAllowed }
+        parent.on { (parent.monitor as ParentMonitor).setWant("p", Want(video = true)) }
+        eventually("picture arrives") { seen().videoWidth > 0 }
+        parent.on { (parent.monitor as ParentMonitor).setWant("p", Want()) }
+
+        val stable = SystemClock.elapsedRealtime() + 20_000
+        while (SystemClock.elapsedRealtime() < stable) {
+            assertTrue("stays connected: ${seen()}", seen().health == LinkHealth.OK && seen().route == Route.RELAY)
+            Thread.sleep(250)
+        }
+    }
+
+    /** Entering the key is enough, on either phone, and nobody has to pair again. */
+    @Test fun relayKeyInSettings() {
+        val baby = startParentWithUserInterface(relayServer())
+        fun state() = client.state.value
+        eventually("no relay without a key") { state().serverConnected == true && !state().relayAvailable && !state().pairs.single().hasRelayKey }
+
+        baby.enterKey(relayKey)
+        eventually("the baby phone passes the key on") { state().relayAvailable && state().pairs.single().hasRelayKey }
+
+        client.send(Command.Save(state().settings.copy(relayKey = "this-is-the-wrong-key")))
+        eventually("wrong key") { state().relayKeyRejected && !state().relayAvailable }
+        client.send(Command.Save(state().settings.copy(relayKey = " $relayKey ")))
+        eventually("right key") { state().relayAvailable && !state().relayKeyRejected }
+        assertEquals("monitoring was never interrupted", LinkHealth.OK, state().babies.single().health)
+        assertEquals("same pair", 1, state().pairs.size)
     }
 
     /** Android's audio service crashes now and then. WebRTC does not survive that by itself. */
@@ -395,10 +483,11 @@ class EndToEndTest {
         assertEquals("continues in the background", LinkHealth.OK, parent.state().babies.single().health)
     }
 
-    private fun startParentWithUserInterface(): Phone {
+    private fun startParentWithUserInterface(server: String = ""): Phone {
         MonitorService.cameraReady = true // for the other phone
         val baby = Phone(Role.BABY, "baby")
         val port = baby.on { baby.signaling.listen(0) }
+        baby.on { baby.store.update { it.copy(settings = it.settings.copy(server = server)) } }
         var pair: StoredPair? = null
         baby.on { baby.pairing = Pairing.asBaby(baby.signaling, baby.store.data.settings, listOf("127.0.0.1"), port) { pair = it } }
         val code = baby.on { baby.pairing!!.state.code }

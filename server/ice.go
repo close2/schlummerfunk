@@ -71,7 +71,7 @@ func StartIce(cfg *Config) (*IceService, error) {
 	if !cfg.RelayEnabled() {
 		relay = &turn.RelayAddressGeneratorNone{Address: "127.0.0.1"}
 	}
-	permit := func(_ net.Addr, ip net.IP) bool { return cfg.RelayEnabled() && peerAllowed(ip) }
+	permit := func(_ net.Addr, ip net.IP) bool { return cfg.RelayEnabled() && cfg.PeerAllowed(ip) }
 
 	lf := logging.NewDefaultLoggerFactory()
 	lf.Writer = io.Discard // its messages contain IP addresses
@@ -145,7 +145,6 @@ func (s *IceService) Servers(relay bool) ([]iceServer, int) {
 	if s.cfg.StunListen == "off" && s.cfg.StunHost == s.cfg.PublicHost {
 		return []iceServer{}, 0
 	}
-	host := net.JoinHostPort(s.cfg.PublicHost, fmt.Sprint(s.cfg.StunPublicPort))
 	out := []iceServer{{URLs: []string{"stun:" + net.JoinHostPort(s.cfg.StunHost, fmt.Sprint(s.cfg.StunPublicPort))}}}
 	if relay && s.cfg.RelayEnabled() {
 		user, pass, err := turn.GenerateLongTermTURNRESTCredentials(s.secret, "sf", credentialLifetime)
@@ -153,9 +152,15 @@ func (s *IceService) Servers(relay bool) ([]iceServer, int) {
 			slog.Error("relay credentials", "err", err)
 			return out, 0
 		}
+		// The address works without any DNS name, also when the public name leads to a proxy such as Cloudflare.
+		plain, secure := s.cfg.RelayHost, s.cfg.RelayHost
+		if plain == "" {
+			plain, secure = s.cfg.RelayPublicIP.String(), s.cfg.PublicHost // a certificate needs a name
+		}
+		host := net.JoinHostPort(plain, fmt.Sprint(s.cfg.StunPublicPort))
 		urls := []string{"turn:" + host + "?transport=udp", "turn:" + host + "?transport=tcp"}
 		if s.cfg.TLSListen != "" {
-			urls = append(urls, "turns:"+net.JoinHostPort(s.cfg.PublicHost, fmt.Sprint(s.cfg.TLSPublicPort))+"?transport=tcp")
+			urls = append(urls, "turns:"+net.JoinHostPort(secure, fmt.Sprint(s.cfg.TLSPublicPort))+"?transport=tcp")
 		}
 		out = append(out, iceServer{URLs: urls, Username: user, Credential: pass})
 	}

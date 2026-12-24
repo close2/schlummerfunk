@@ -2,6 +2,7 @@ package monster.hexe.schlummerfunk.connection
 
 import java.nio.ByteBuffer
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import monster.hexe.schlummerfunk.common.Route
 import monster.hexe.schlummerfunk.monitor.Diag
@@ -126,12 +127,23 @@ class Session(
         if (!closed && channel.state() == DataChannel.State.OPEN) channel.send(DataChannel.Buffer(ByteBuffer.wrap(text.toByteArray()), false))
     }
 
-    /** They arrive after the connection to the server, and are renewed later. A repair uses them. */
+    /**
+     * They arrive after the connection to the server, and are renewed later. WebRTC uses them from the next repair on.
+     * If the phones are not connected by then, they probably need them, for example the relay.
+     */
     fun setServers(new: List<IceServer>) {
-        if (closed || new == servers) return
+        if (closed || new == servers || new.isEmpty()) return
         servers = new
-        if (!pc.setConfiguration(Rtc.configuration(new))) Diag.log("new ice servers refused")
+        if (!pc.setConfiguration(Rtc.configuration(new))) return Diag.log("new ice servers refused")
+        if (connected) return
+        scope.launch {
+            delay(if (role == Role.BABY) 2000 else 3000) // in the local network it is faster
+            if (closed || connected || servers !== new || peerSid == null) return@launch
+            if (role == Role.BABY) offer(true) else askForRepair()
+        }
     }
+
+    fun askForRepair() = send(signal(Signal.RESTART))
 
     // Baby phone
 

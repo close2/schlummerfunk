@@ -129,6 +129,26 @@ class SignalingTest {
         parent.send("again"); eventually("again") { baby.signals.any { it.k == "again" } }
     }
 
+    @Test fun relayKeyEnteredLater() {
+        val port = freePort()
+        startServer(port, "SF_RELAY_KEYS" to "a-relay-key-for-tests", "SF_RELAY_PUBLIC_IP" to "203.0.113.5")
+        val url = "ws://127.0.0.1:$port"
+        val baby = Phone(Role.BABY); val parent = Phone(Role.PARENT)
+        val lan = onThread { baby.signaling.listen(0).also { baby.signaling.add("p", key, url, null); baby.signaling.add("q", PairKeys(ByteArray(32)), url, null) } }
+        onThread { parent.signaling.add("p", key, url, null, listOf(InetSocketAddress("127.0.0.1", lan))) }
+        eventually("no relay") { onThread { baby.signaling.relayOffered("p") == false && parent.signaling.relayOffered("p") == false } }
+        onThread { baby.signaling.setRelayKey("p", "this-is-the-wrong-key") }
+        eventually("refused") { "bad-relay-key" in baby.errors }
+        onThread { baby.signaling.setRelayKey("p", "a-relay-key-for-tests"); parent.signaling.setRelayKey("p", "a-relay-key-for-tests") }
+        eventually("relay") { onThread { baby.signaling.hasRelay("p") && parent.signaling.hasRelay("p") } }
+        assertFalse("another pair keeps its own", onThread { baby.signaling.hasRelay("q") })
+        parent.send("hello"); eventually("hello") { baby.signals.any { it.k == "hello" } }
+        // Also without the local network.
+        val direct = parent.reachable
+        onThread { baby.signaling.setRelayKey("p", null) }
+        eventually("comes back") { parent.reachable > direct && onThread { baby.signaling.relayOffered("p") == false } }
+    }
+
     @Test fun lanAndServerTogetherDeliverOnce() {
         val port = freePort()
         startServer(port)

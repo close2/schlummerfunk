@@ -316,10 +316,11 @@ class MonitorService : Service(), Signaling.Listener {
             Command.Stop -> stopMonitor()
             Command.Silence -> parent?.silence()
             is Command.Save -> {
-                val s = command.settings
+                val s = command.settings.copy(relayKey = command.settings.relayKey.trim())
+                val newKey = s.relayKey != store.data.settings.relayKey
                 store.update { it.copy(settings = s.copy(warnSeconds = s.warnSeconds.coerceIn(5, 60),
                     alarmVolume = s.alarmVolume.coerceIn(10, 100), alarmSeconds = s.alarmSeconds.coerceIn(maxOf(15, s.warnSeconds), 300))) }
-                relayKeyRejected = false
+                if (newKey) useRelayKey()
                 monitor?.onSettings(store.data.settings)
             }
             Command.CreateInvite -> pair(Role.BABY) { s ->
@@ -385,7 +386,25 @@ class MonitorService : Service(), Signaling.Listener {
         closeSignalingIfUnused()
     }
 
-    private fun onPaired(pair: StoredPair) {
+    /**
+     * The key from the settings also counts for phones that are already paired.
+     * It must never go to a server that it was not meant for.
+     */
+    private fun useRelayKey() {
+        relayKeyRejected = false
+        val key = store.data.settings.relayKey
+        val role = store.data.role ?: return
+        val own = store.data.pairs.filter { it.role == role && it.server.isNotEmpty() }
+        // On a parent phone the baby phone decides about the server.
+        val server = own.map { it.server }.distinct().singleOrNull()?.takeIf { role == Role.PARENT } ?: store.data.settings.server
+        val ids = own.filter { it.server == server }.map { it.id }.toSet()
+        store.update { d -> d.copy(pairs = d.pairs.map { if (it.id in ids) it.copy(relayKey = key) else it }) }
+        if (monitor != null) ids.forEach { signaling?.setRelayKey(it, key.ifEmpty { null }) }
+    }
+
+    private fun onPaired(new: StoredPair) {
+        val s = store.data.settings
+        val pair = if (new.relayKey.isEmpty() && new.server.isNotEmpty() && new.server == s.server) new.copy(relayKey = s.relayKey) else new
         store.update { d -> d.copy(pairs = d.pairs.filter { it.id != pair.id } + pair) }
         log.add(LogKind.PAIRED, pair.name)
         if (monitor != null) signaling?.let { add(it, pair) }
@@ -421,13 +440,15 @@ class MonitorService : Service(), Signaling.Listener {
     private fun state(): UiState {
         val d = store.data
         val s = signaling
+        val own = d.pairs.filter { it.role == d.role && it.server.isNotEmpty() }
         val base = UiState(
             loaded = true, role = d.role, running = monitor != null, settings = d.settings,
             pairs = d.pairs.map { PairInfo(it.id, it.name, it.role, it.server, it.relayKey.isNotEmpty(), it.want) },
-            pairing = pairing?.state ?: pairingError, relayKeyRejected = relayKeyRejected,
-            serverConnected = if (s != null && monitor != null) d.pairs.filter { it.role == d.role && it.server.isNotEmpty() }
+            pairing = pairing?.state ?: pairingError, relayKeyRejected = relayKeyRejected && own.none { s?.hasRelay(it.id) == true },
+            serverConnected = if (s != null && monitor != null) own
                 .takeIf { it.isNotEmpty() }?.all { s.serverConnected(it.id) } else null,
-            relayAvailable = s != null && d.pairs.any { s.hasRelay(it.id) },
+            relayAvailable = own.any { s?.hasRelay(it.id) == true },
+            relayMissing = !relayKeyRejected && own.any { it.relayKey.isNotEmpty() && s?.relayOffered(it.id) == false },
         )
         return monitor?.fill(base) ?: base
     }

@@ -116,6 +116,8 @@ data class UiState(
     val serverConnected: Boolean? = null,
     val relayAvailable: Boolean = false,
     val relayKeyRejected: Boolean = false,
+    /** There is a key, but the server has no relay. */
+    val relayMissing: Boolean = false,
     val cameraOn: Boolean = false,
     val soundOn: Boolean = false,
     val hot: Boolean = false,

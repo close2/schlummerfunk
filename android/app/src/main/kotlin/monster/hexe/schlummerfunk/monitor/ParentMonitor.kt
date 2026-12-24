@@ -330,7 +330,7 @@ class ParentMonitor(
 
         override fun sendRestart() {
             Diag.log("asking for repair")
-            session?.let { it.send(Signal(Signal.RESTART, PROTOCOL_VERSION, PROTOCOL_MIN_VERSION, it.sid, it.peerSid)) }
+            session?.askForRepair()
         }
 
         fun onSignal(signal: Signal) {
@@ -487,6 +487,7 @@ class ParentMonitor(
                 Ctl.CAPS -> {
                     videoAllowed = message.videoAllowed == true
                     hasFile = message.hasFile == true
+                    message.relayKey?.let(::useRelayKey)
                 }
                 Ctl.EVENT -> when (message.name) {
                     "motion" -> {
@@ -497,6 +498,13 @@ class ParentMonitor(
                 }
             }
             changed()
+        }
+
+        /** The baby phone passes on a key that works. An own one that works as well stays. */
+        private fun useRelayKey(key: String) {
+            if (key.length !in 16..300 || key == pair?.relayKey || signaling.hasRelay(id)) return
+            store.update { d -> d.copy(pairs = d.pairs.map { if (it.id == id) it.copy(relayKey = key) else it }) }
+            signaling.setRelayKey(id, key)
         }
 
         override fun onControlOpen(session: Session) = sendWant()

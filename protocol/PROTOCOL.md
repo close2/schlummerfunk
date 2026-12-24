@@ -73,7 +73,7 @@ Both are pre-negotiated. Messages are JSON with a kind `k`.
 | `want` | parent → baby | complete wish: `video`, `motion`, `motionLevel`, `torch`, `boost`, `camera` (`back`, `front`) |
 | `talk` | parent → baby | `on` |
 | `sound` | parent → baby | `on`, `name` (`white`, `pink`, `brown`, `file`), `volume` 0–100, `minutes` (0 = endless) |
-| `caps` | baby → parent | `videoAllowed`, `hasFile` |
+| `caps` | baby → parent | `videoAllowed`, `hasFile`, `relayKey` (only one that the server accepts; the parent phone uses it if it has no working one) |
 | `event` | baby → parent | `name` (`motion`, `videoOff`) |
 
 ## Server connection

@@ -264,6 +264,11 @@ func TestConfigErrors(t *testing.T) {
 
 func startTurn(t *testing.T, env map[string]string) (*IceService, string) {
 	t.Helper()
+	return startTurnWith(t, env, peerAllowed)
+}
+
+func startTurnWith(t *testing.T, env map[string]string, allowed func(net.IP) bool) (*IceService, string) {
+	t.Helper()
 	l, err := net.ListenPacket("udp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -271,7 +276,9 @@ func startTurn(t *testing.T, env map[string]string) (*IceService, string) {
 	addr := l.LocalAddr().String()
 	l.Close()
 	env["SF_STUN_LISTEN"] = addr
-	s, err := StartIce(testConfig(t, env))
+	cfg := testConfig(t, env)
+	cfg.PeerAllowed = allowed
+	s, err := StartIce(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -331,6 +338,69 @@ func TestRelayCredentialsAndTargets(t *testing.T) {
 	}
 	if n := s.allocs.Load(); n != 1 {
 		t.Fatalf("%d allocations", n)
+	}
+}
+
+func TestRelayAddressForPhones(t *testing.T) {
+	for want, env := range map[string]map[string]string{
+		"turn:8.8.4.4:3478?transport=udp turn:8.8.4.4:3478?transport=tcp turns:web.example.com:443?transport=tcp": {},
+		"turn:r.example.com:3478?transport=udp turn:r.example.com:3478?transport=tcp turns:r.example.com:443?transport=tcp": {
+			"SF_RELAY_HOST": "r.example.com"},
+	} {
+		env["SF_PUBLIC_HOST"], env["SF_STUN_HOST"] = "web.example.com", "stun.example.com"
+		env["SF_RELAY_KEYS"], env["SF_RELAY_PUBLIC_IP"] = key, "8.8.4.4"
+		env["SF_TLS_LISTEN"], env["SF_TLS_PUBLIC_PORT"], env["SF_TLS_CERT"], env["SF_TLS_KEY"] = ":5349", "443", "c", "k"
+		s := &IceService{cfg: testConfig(t, env), secret: "x"}
+		servers, _ := s.Servers(true)
+		if got := strings.Join(servers[1].URLs, " "); got != want {
+			t.Errorf("got %s, want %s", got, want)
+		}
+		if servers, _ := s.Servers(false); len(servers) != 1 {
+			t.Error("strangers must not learn the relay")
+		}
+	}
+}
+
+// Both phones use the relay, and what one sends reaches the other in both directions.
+func TestRelayForwards(t *testing.T) {
+	s, addr := startTurnWith(t, map[string]string{"SF_RELAY_KEYS": key, "SF_RELAY_PUBLIC_IP": "127.0.0.1", "SF_RELAY_BIND_IP": "127.0.0.1"},
+		func(ip net.IP) bool { return ip.IsLoopback() })
+	servers, _ := s.Servers(true)
+	allocate := func() (*turn.Client, net.PacketConn) {
+		c := turnClient(t, addr, servers[1].Username, servers[1].Credential)
+		relay, err := c.Allocate()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { relay.Close() })
+		return c, relay
+	}
+	babyClient, baby := allocate()
+	parentClient, parent := allocate()
+	if err := babyClient.CreatePermission(parent.LocalAddr()); err != nil {
+		t.Fatal(err)
+	}
+	if err := parentClient.CreatePermission(baby.LocalAddr()); err != nil {
+		t.Fatal(err)
+	}
+	pass := func(from, to net.PacketConn, text string) {
+		t.Helper()
+		if _, err := from.WriteTo([]byte(text), to.LocalAddr()); err != nil {
+			t.Fatal(err)
+		}
+		to.SetReadDeadline(time.Now().Add(5 * time.Second))
+		b := make([]byte, 1500)
+		n, sender, err := to.ReadFrom(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(b[:n]) != text || sender.String() != from.LocalAddr().String() {
+			t.Fatalf("got %q from %v", b[:n], sender)
+		}
+	}
+	for i := range 100 {
+		pass(baby, parent, fmt.Sprintf("sound %d", i))
+		pass(parent, baby, fmt.Sprintf("voice %d", i))
 	}
 }
 

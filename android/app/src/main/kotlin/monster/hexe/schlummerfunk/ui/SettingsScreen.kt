@@ -88,8 +88,10 @@ fun SettingsScreen(state: UiState, client: Client) {
         if (state.role == Role.BABY) {
             Toggle(stringResource(R.string.open_ports), s.openPorts, stringResource(R.string.open_ports_text)) { save(s.copy(openPorts = it)) }
             Field(stringResource(R.string.server), s.server, stringResource(R.string.server_text), ::isServerUrl, stringResource(R.string.server_invalid)) { save(s.copy(server = it)) }
-            Field(stringResource(R.string.relay_key), s.relayKey, stringResource(R.string.relay_key_text)) { save(s.copy(relayKey = it)) }
         }
+        Field(stringResource(R.string.relay_key), s.relayKey, stringResource(R.string.relay_key_text),
+            { it.isEmpty() || it.length >= 16 }, stringResource(R.string.relay_key_invalid)) { save(s.copy(relayKey = it)) }
+        ServerLine(state)
     }
     Section {
         TextButton({

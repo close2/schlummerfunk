@@ -88,6 +88,7 @@ data class Ctl(
     val minutes: Int? = null,
     val videoAllowed: Boolean? = null,
     val hasFile: Boolean? = null,
+    val relayKey: String? = null,
 ) {
     companion object {
         const val WANT = "want"

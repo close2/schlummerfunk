@@ -24,7 +24,7 @@ class Signaling(
         fun onServerError(url: String, code: String)
     }
 
-    private class Peer(val id: String, val keys: PairKeys, val server: String, val relayKey: String?, var lan: Set<InetSocketAddress>) {
+    private class Peer(val id: String, val keys: PairKeys, val server: String, var relayKey: String?, var lan: Set<InetSocketAddress>) {
         val filter = SignalFilter()
         val clients = HashMap<InetSocketAddress, LanClient>()
         var online = false
@@ -64,11 +64,23 @@ class Signaling(
         val peer = Peer(id, keys, server, relayKey, lan.toSet())
         peers[id] = peer
         lanKeys = peers.values.associate { it.keys.lanTopic to (it.id to it.keys) }
-        if (server.isNotEmpty()) {
-            servers.getOrPut(ServerId(server, relayKey)) { ServerClient(scope, server, relayKey, this).also { it.start() } }
-                .join(keys.serverTopic, role)
-        }
+        joinServer(peer)
         connectLan()
+    }
+
+    /** Asks the server for a relay with another key. Connections in the local network stay. */
+    fun setRelayKey(id: String, relayKey: String?) {
+        val peer = peers[id] ?: return
+        if (peer.relayKey == relayKey) return
+        leaveServer(peer)
+        peer.relayKey = relayKey
+        joinServer(peer)
+    }
+
+    private fun joinServer(peer: Peer) {
+        if (peer.server.isEmpty()) return
+        servers.getOrPut(ServerId(peer.server, peer.relayKey)) { ServerClient(scope, peer.server, peer.relayKey, this).also { it.start() } }
+            .join(peer.keys.serverTopic, role)
     }
 
     fun remove(id: String) {
@@ -76,10 +88,14 @@ class Signaling(
         lanKeys = peers.values.associate { it.keys.lanTopic to (it.id to it.keys) }
         lanServer?.disconnect(peer.keys.lanTopic)
         peer.clients.values.toList().forEach { it.close() }
+        leaveServer(peer)
+    }
+
+    private fun leaveServer(peer: Peer) {
         val key = ServerId(peer.server, peer.relayKey)
         val client = servers[key] ?: return
         client.leave(peer.keys.serverTopic)
-        if (peers.values.none { it.server == peer.server && it.relayKey == peer.relayKey }) {
+        if (peers.values.none { it !== peer && it.server == peer.server && it.relayKey == peer.relayKey }) {
             servers.remove(key)
             ice.remove(client)
             client.stop()
@@ -148,6 +164,8 @@ class Signaling(
     private fun client(id: String) = peers[id]?.let { servers[ServerId(it.server, it.relayKey)] }
 
     fun iceServers(id: String): List<IceServer> = client(id)?.let { ice[it]?.first }.orEmpty()
+    /** Null until the server has answered. */
+    fun relayOffered(id: String): Boolean? = client(id)?.let { ice[it]?.second }
     fun hasRelay(id: String): Boolean = client(id)?.let { ice[it]?.second } == true
     fun serverConnected(id: String): Boolean = client(id)?.connected == true
 

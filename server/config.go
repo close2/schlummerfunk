@@ -19,11 +19,13 @@ type Config struct {
 	StunListen     string
 	StunPublicPort int
 	StunHost       string
+	RelayHost      string
 	RelayKeys      []string
 	RelayPublicIP  net.IP
 	RelayBindIP    string
 	RelayPortMin   uint16
 	RelayPortMax   uint16
+	PeerAllowed    func(net.IP) bool // tests relay between loopback addresses
 	TLSListen      string
 	TLSPublicPort  int
 	TLSCert        string
@@ -65,6 +67,8 @@ func LoadConfig(getenv func(string) string) (*Config, error) {
 		PublicHost:          str("PUBLIC_HOST", "schlummerfunk.hexe.monster"),
 		StunListen:          str("STUN_LISTEN", ":3478"),
 		StunPublicPort:      num("STUN_PUBLIC_PORT", 3478, 1, 65535),
+		RelayHost:           str("RELAY_HOST", ""),
+		PeerAllowed:         peerAllowed,
 		RelayBindIP:         str("RELAY_BIND_IP", "0.0.0.0"),
 		RelayPortMin:        uint16(num("RELAY_PORT_MIN", 49160, 1024, 65535)),
 		RelayPortMax:        uint16(num("RELAY_PORT_MAX", 49359, 1024, 65535)),

@@ -136,7 +136,9 @@
     <string name="server_text">Used for phones that you pair from now on. Empty: local network only.</string>
     <string name="server_invalid">Must start with wss://</string>
     <string name="relay_key">Relay key</string>
-    <string name="relay_key_text">From the owner of the server. Optional. The pairing code passes it on.</string>
+    <string name="relay_key_invalid">At least 16 characters</string>
+    <string name="relay_missing">This server offers no relay</string>
+    <string name="relay_key_text">From the owner of the server. Optional. Best entered on the baby phone, which passes it on to the parent phones.</string>
     <string name="device_name">Name of this phone</string>
     <string name="check_updates">Look for updates at start</string>
     <string name="update_available">Version %1$s is available. Better install it now than at night.</string>

@@ -62,6 +62,7 @@ class BabyMonitor(
     private val changed: () -> Unit,
 ) : Monitor, Session.Listener {
     private class Listener(val pair: StoredPair, val session: Session, val createdAt: Long) {
+        var sharedKey: String? = null
         var lastHeard = createdAt
         var remote: AudioTrack? = null
         var want = Want()
@@ -158,7 +159,14 @@ class BabyMonitor(
 
     private fun dropCandidate(id: String) { candidates.remove(id)?.session?.close() }
 
-    override fun onIceServers() = (sessions + candidates).forEach { (id, l) -> l.session.setServers(signaling.iceServers(id)) }
+    override fun onIceServers() {
+        (sessions + candidates).forEach { (id, l) -> l.session.setServers(signaling.iceServers(id)) }
+        sessions.values.forEach { if (it.session.controlOpen && workingRelayKey(it) != it.sharedKey) sendCaps(it) }
+    }
+
+    /** Only a key that the server accepts is passed on. */
+    private fun workingRelayKey(l: Listener): String? =
+        store.data.pairs.find { it.id == l.pair.id }?.relayKey?.takeIf { it.isNotEmpty() && signaling.hasRelay(l.pair.id) }
 
     override fun onSignal(id: String, signal: Signal) {
         val pair = store.data.pairs.find { it.id == id } ?: return
@@ -384,7 +392,10 @@ class BabyMonitor(
         changed()
     }
 
-    private fun sendCaps(l: Listener) = l.session.send(Ctl(Ctl.CAPS, videoAllowed = videoAllowed, hasFile = settings.soundFile.isNotEmpty()))
+    private fun sendCaps(l: Listener) {
+        l.sharedKey = workingRelayKey(l)
+        l.session.send(Ctl(Ctl.CAPS, videoAllowed = videoAllowed, hasFile = settings.soundFile.isNotEmpty(), relayKey = l.sharedKey))
+    }
 
     override fun onCtl(session: Session, message: Ctl) {
         val l = of(session) ?: return

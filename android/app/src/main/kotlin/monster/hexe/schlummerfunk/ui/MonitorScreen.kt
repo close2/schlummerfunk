@@ -74,6 +74,7 @@ fun ServerLine(state: UiState) {
         null -> {}
     }
     if (state.relayKeyRejected) Small(stringResource(R.string.relay_rejected), Bad)
+    if (state.relayMissing) Small(stringResource(R.string.relay_missing), Warn)
 }
 
 @Composable

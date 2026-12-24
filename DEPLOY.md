@@ -112,7 +112,7 @@ Environment variables only. Every one has a default; an invalid value stops the 
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `SF_PUBLIC_HOST` | `schlummerfunk.hexe.monster` | name that phones use for STUN and relay |
+| `SF_PUBLIC_HOST` | `schlummerfunk.hexe.monster` | name that phones use for STUN and the TLS relay |
 | `SF_STUN_HOST` | like `SF_PUBLIC_HOST` | STUN server that phones are told to use. Set it to an external one, such as `stun.cloudflare.com`, if UDP 3478 of this host is not reachable. Works with `SF_STUN_LISTEN=off` |
 | `SF_LISTEN` | `127.0.0.1:8080` | HTTP listener. **Use `0.0.0.0:8080` if the proxy is on another host or in another container** |
 | `SF_TRUSTED_PROXIES` | `127.0.0.0/8,::1/128` | networks (CIDR) whose `X-Forwarded-For` is believed |
@@ -129,14 +129,23 @@ Relay, off unless at least one key is set:
 | `SF_RELAY_KEYS` | none | access keys, separated by commas, at least 16 characters each. Use random ones, e.g. from `openssl rand -hex 16`. **Secret** |
 | `SF_RELAY_KEYS_FILE` | none | the same from a file, one key per line. Preferred for secrets |
 | `SF_RELAY_PUBLIC_IP` | none | public IPv4 address, **required** with keys |
+| `SF_RELAY_HOST` | the address in `SF_RELAY_PUBLIC_IP` | name or address that phones use for the relay. Only needed if you prefer a name; it must lead **directly** to this server, not to a proxy like Cloudflare |
 | `SF_RELAY_BIND_IP` | `0.0.0.0` | local address of the relay ports |
 | `SF_RELAY_PORT_MIN`, `SF_RELAY_PORT_MAX` | `49160`, `49359` | UDP range. One phone uses several ports, so keep at least 50 |
 | `SF_TLS_LISTEN` | off | e.g. `:5349`, relay over TLS for networks that block everything unusual |
 | `SF_TLS_PUBLIC_PORT` | `5349` | port as seen from the internet |
-| `SF_TLS_CERT`, `SF_TLS_KEY` | none | PEM files valid for `SF_PUBLIC_HOST`, readable by the service user. Renewals are picked up within a minute |
+| `SF_TLS_CERT`, `SF_TLS_KEY` | none | PEM files valid for `SF_RELAY_HOST`, or `SF_PUBLIC_HOST` if that is not set, readable by the service user. Renewals are picked up within a minute |
 
-Create a key with `openssl rand -base64 24`, and give it to the owner of the phones: it is entered once in the
-app under *Settings → Relay key*, and passed to other phones by the pairing QR code.
+Give the key to the owner of the phones. It is entered under *Settings → Relay key*, best on the baby phone, which
+passes it on to the parent phones the next time they are connected. Pairing again is not necessary.
+
+**Turning the relay on**, also behind Cloudflare and without another DNS name:
+
+1. Create a key: `openssl rand -hex 16`.
+2. Set `SF_RELAY_KEYS_FILE` (or `SF_RELAY_KEYS`) and `SF_RELAY_PUBLIC_IP`. `SF_STUN_LISTEN` must not be `off`.
+   `SF_STUN_HOST` may stay at an external server.
+3. Open UDP 3478, TCP 3478 and UDP 49160–49359 from the internet directly to this server, with unchanged port numbers.
+4. Restart. The log line `started` must say `relay=true`.
 
 For the strictest networks, port 443 works best for the TLS relay. This needs a second public address, or a proxy
 that forwards raw TCP. Then set `SF_TLS_PUBLIC_PORT=443`. It is not needed for a normal setup.
@@ -195,6 +204,6 @@ nc -vz $H 3478
 openssl s_client -connect $H:5349 -servername $H </dev/null 2>/dev/null | openssl x509 -noout -subject -enddate
 ```
 
-The relay itself can only be tested with two phones. **"Relay available"** in the app only shows that the key was
-accepted. Data really flows when the parent phone shows **"relayed"**, for example with the baby phone on Wi-Fi, the
+The relay itself can only be tested with phones. **"Relay available"** in the app only shows that the key was
+accepted, not that the ports are open. Data really flows when the parent phone shows **"relayed"**, for example with the baby phone on Wi-Fi, the
 parent phone on mobile data and a network that prevents direct connections. If it shows "direct", the relay was not needed.
