@@ -1,0 +1,170 @@
+package monster.hexe.schlummerfunk.protocol
+
+import java.net.InetSocketAddress
+import java.net.Socket
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+
+/**
+ * Sends and receives encrypted signals of several pairs over every way that works: LAN and servers.
+ * Belongs to one role: a baby phone listens on the LAN, a parent phone connects.
+ * All methods and callbacks run in [scope], which must be single threaded.
+ */
+class Signaling(
+    private val scope: CoroutineScope,
+    private val role: Role,
+    private val listener: Listener,
+    private val openSocket: (InetSocketAddress) -> Socket = { a -> Socket().apply { connect(a, 3000) } },
+) : ServerClient.Listener {
+    interface Listener {
+        fun onSignal(id: String, signal: Signal)
+        /** The other phone may be there now. */
+        fun onReachable(id: String)
+        fun onStateChanged()
+        fun onServerError(url: String, code: String)
+    }
+
+    private class Peer(val id: String, val keys: PairKeys, val server: String, val relayKey: String?, var lan: Set<InetSocketAddress>) {
+        val filter = SignalFilter()
+        val clients = HashMap<InetSocketAddress, LanClient>()
+        var online = false
+    }
+
+    private data class ServerId(val url: String, val relayKey: String?)
+
+    private val peers = LinkedHashMap<String, Peer>()
+    private val servers = HashMap<ServerId, ServerClient>()
+    private val ice = HashMap<ServerClient, Pair<List<IceServer>, Boolean>>()
+    private var lanServer: LanServer? = null
+    private var discovered: Set<InetSocketAddress> = emptySet()
+
+    // Read by LAN threads.
+    @Volatile private var lanKeys: Map<String, Pair<String, PairKeys>> = emptyMap()
+
+    val lanPort: Int? get() = lanServer?.port
+
+    fun listen(preferredPort: Int): Int {
+        lanServer?.let { return it.port }
+        val server = LanServer(preferredPort, { it in lanKeys }, accept@{ topic, data ->
+            val (id, keys) = lanKeys[topic] ?: return@accept false
+            val signal = keys.open(data, role.other, topic) ?: return@accept false
+            scope.launch { deliver(id, signal) }
+            true
+        }, { topic -> scope.launch { lanKeys[topic]?.first?.let(listener::onReachable) } })
+        lanServer = server
+        return server.port
+    }
+
+    fun add(id: String, keys: PairKeys, server: String, relayKey: String?, lan: Collection<InetSocketAddress> = emptyList()) {
+        remove(id)
+        val peer = Peer(id, keys, server, relayKey, lan.toSet())
+        peers[id] = peer
+        lanKeys = peers.values.associate { it.keys.lanTopic to (it.id to it.keys) }
+        if (server.isNotEmpty()) {
+            servers.getOrPut(ServerId(server, relayKey)) { ServerClient(scope, server, relayKey, this).also { it.start() } }
+                .join(keys.serverTopic, role)
+        }
+        connectLan()
+    }
+
+    fun remove(id: String) {
+        val peer = peers.remove(id) ?: return
+        lanKeys = peers.values.associate { it.keys.lanTopic to (it.id to it.keys) }
+        lanServer?.disconnect(peer.keys.lanTopic)
+        peer.clients.values.toList().forEach { it.close() }
+        val key = ServerId(peer.server, peer.relayKey)
+        val client = servers[key] ?: return
+        client.leave(peer.keys.serverTopic)
+        if (peers.values.none { it.server == peer.server && it.relayKey == peer.relayKey }) {
+            servers.remove(key)
+            ice.remove(client)
+            client.stop()
+        }
+    }
+
+    fun close() {
+        peers.keys.toList().forEach(::remove)
+        lanServer?.close()
+        lanServer = null
+    }
+
+    /** Addresses of baby phones found by DNS-SD. It is unknown which phone they belong to. */
+    fun setDiscovered(addresses: Set<InetSocketAddress>) {
+        discovered = addresses
+        connectLan()
+    }
+
+    /** Parent only: tries every known address that has no connection. Call it every few seconds. */
+    fun connectLan() {
+        if (role != Role.PARENT) return
+        for (peer in peers.values) for (address in discovered + peer.lan) {
+            if (address in peer.clients || peer.clients.size >= 8) continue
+            val client = LanClient(address, peer.keys.lanTopic, openSocket,
+                onConnected = { scope.launch { if (peers[peer.id] === peer) listener.onReachable(peer.id) } },
+                onMessage = { c, data ->
+                    scope.launch {
+                        val signal = peer.keys.open(data, role.other, peer.keys.lanTopic)
+                        if (signal == null) c.close() else {
+                            peer.lan += c.address // works, so remember it
+                            deliver(peer.id, signal)
+                        }
+                    }
+                },
+                onClosed = { c -> scope.launch { peer.clients.remove(c.address, c) } })
+            peer.clients[address] = client
+            client.start()
+        }
+    }
+
+    /** Addresses that worked, to be stored and passed to [add] next time. */
+    fun lanAddresses(id: String): Set<InetSocketAddress> = peers[id]?.lan.orEmpty()
+
+    fun onNetworkChange() {
+        servers.values.forEach { it.reconnect() }
+        peers.values.forEach { p -> p.clients.values.toList().forEach { it.close() } }
+        connectLan()
+    }
+
+    fun send(id: String, signal: Signal) {
+        val peer = peers[id] ?: return
+        servers[ServerId(peer.server, peer.relayKey)]?.takeIf { it.connected }
+            ?.send(peer.keys.serverTopic, peer.keys.seal(signal, role, peer.keys.serverTopic))
+        val lan = peer.keys.lanTopic
+        if (role == Role.BABY) lanServer?.send(lan, peer.keys.seal(signal, role, lan))
+        else if (peer.clients.isNotEmpty()) peer.keys.seal(signal, role, lan).let { data -> peer.clients.values.forEach { it.send(data) } }
+    }
+
+    private fun client(id: String) = peers[id]?.let { servers[ServerId(it.server, it.relayKey)] }
+
+    fun iceServers(id: String): List<IceServer> = client(id)?.let { ice[it]?.first }.orEmpty()
+    fun hasRelay(id: String): Boolean = client(id)?.let { ice[it]?.second } == true
+    fun serverConnected(id: String): Boolean = client(id)?.connected == true
+
+    private fun deliver(id: String, signal: Signal) {
+        val peer = peers[id] ?: return
+        if (peer.filter.isNew(signal)) listener.onSignal(id, signal)
+    }
+
+    private fun byServerTopic(client: ServerClient, topic: String) =
+        peers.values.find { it.keys.serverTopic == topic && servers[ServerId(it.server, it.relayKey)] === client }
+
+    override fun onServerState(client: ServerClient, connected: Boolean) = listener.onStateChanged()
+
+    override fun onPeer(client: ServerClient, topic: String, online: Boolean) {
+        val peer = byServerTopic(client, topic) ?: return
+        peer.online = online
+        if (online) listener.onReachable(peer.id)
+    }
+
+    override fun onMessage(client: ServerClient, topic: String, data: String) {
+        val peer = byServerTopic(client, topic) ?: return
+        deliver(peer.id, peer.keys.open(data, role.other, topic) ?: return)
+    }
+
+    override fun onIceServers(client: ServerClient, servers: List<IceServer>, relay: Boolean) {
+        ice[client] = servers to relay
+        listener.onStateChanged()
+    }
+
+    override fun onServerError(client: ServerClient, code: String) = listener.onServerError(client.url, code)
+}

@@ -1,0 +1,138 @@
+package monster.hexe.schlummerfunk.protocol
+
+import java.io.File
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.URI
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+
+class SignalingTest {
+    private val executor = Executors.newSingleThreadExecutor()
+    private val scope = CoroutineScope(executor.asCoroutineDispatcher())
+    private val key = PairKeys(ByteArray(32) { 7 })
+    private var server: Process? = null
+    private val open = mutableListOf<Phone>()
+
+    private inner class Phone(val role: Role) : Signaling.Listener {
+        val signals = CopyOnWriteArrayList<Signal>()
+        val errors = CopyOnWriteArrayList<String>()
+        @Volatile var reachable = 0
+        val signaling = Signaling(scope, role, this)
+        private val sequence = SignalSequence()
+        init { open += this }
+        override fun onSignal(id: String, signal: Signal) { signals += signal }
+        override fun onReachable(id: String) { reachable++ }
+        override fun onStateChanged() {}
+        override fun onServerError(url: String, code: String) { errors += code }
+        fun send(k: String) = onThread { signaling.send("p", sequence.number(Signal(k, 1, 1, role.wire))) }
+    }
+
+    private fun <T> onThread(block: () -> T): T = runBlocking { withContext(scope.coroutineContext) { block() } }
+
+    private fun eventually(what: String, ms: Long = 8000, check: () -> Boolean) {
+        val end = System.currentTimeMillis() + ms
+        while (!check()) {
+            assertTrue("timeout: $what", System.currentTimeMillis() < end)
+            Thread.sleep(20)
+        }
+    }
+
+    @After fun close() {
+        onThread { open.forEach { it.signaling.close() } }
+        scope.cancel(); executor.shutdown(); server?.destroy()
+    }
+
+    private fun freePort() = ServerSocket(0).use { it.localPort }
+
+    private fun startServer(port: Int, vararg env: Pair<String, String>) {
+        val binary = System.getenv("SF_TEST_SERVER_BINARY")
+        assumeTrue("SF_TEST_SERVER_BINARY is not set", binary != null && File(binary).canExecute())
+        server = ProcessBuilder(binary).apply {
+            environment() += mapOf("SF_LISTEN" to "127.0.0.1:$port", "SF_STUN_LISTEN" to "127.0.0.1:${freePort()}") + env
+            redirectErrorStream(true); redirectOutput(ProcessBuilder.Redirect.DISCARD)
+        }.start()
+        eventually("server starts") {
+            try { URI("http://127.0.0.1:$port/healthz").toURL().readText() == "ok\n" } catch (_: java.io.IOException) { false }
+        }
+    }
+
+    @Test fun lanOnly() {
+        val baby = Phone(Role.BABY); val parent = Phone(Role.PARENT)
+        val port = onThread { baby.signaling.listen(0).also { baby.signaling.add("p", key, "", null) } }
+        onThread { parent.signaling.add("p", key, "", null, listOf(InetSocketAddress("127.0.0.1", port))) }
+        eventually("reachable") { parent.reachable > 0 && baby.reachable > 0 }
+        parent.send("hello")
+        eventually("hello") { baby.signals.any { it.k == "hello" } }
+        baby.send("offer")
+        eventually("offer") { parent.signals.any { it.k == "offer" } }
+
+        // The baby phone restarts the network: the parent connects again.
+        onThread { parent.signaling.onNetworkChange() }
+        eventually("again") { onThread { parent.signaling.connectLan() }; parent.send("again"); baby.signals.any { it.k == "again" } }
+    }
+
+    @Test fun strangersOnTheLanAreThrownOut() {
+        val got = CopyOnWriteArrayList<String>()
+        val lan = LanServer(0, { it == key.lanTopic }, { t, d -> (key.open(d, Role.PARENT, t) != null).also { ok -> if (ok) got += d } }, {}, firstMessageMs = 500)
+        fun talk(vararg lines: String): Boolean = Socket("127.0.0.1", lan.port).use { s ->
+            s.soTimeout = 3000
+            s.getOutputStream().write(lines.joinToString("") { it + "\n" }.toByteArray())
+            try { while (s.getInputStream().read() >= 0) { /* skip pings */ }; true } catch (_: java.net.SocketTimeoutException) { false } catch (_: java.io.IOException) { true }
+        }
+        assertTrue("wrong topic", talk("""{"t":"join","topic":"x"}"""))
+        assertTrue("no key", talk(Frame("join", topic = key.lanTopic).encode(), Frame("msg", data = "AAAA").encode()))
+        assertTrue("says nothing", talk())
+        assertTrue("only noise", talk("x".repeat(70_000)))
+        assertTrue(got.isEmpty())
+        val good = Frame("msg", data = key.seal(Signal("hello", sid = "a"), Role.PARENT, key.lanTopic))
+        assertFalse("a paired phone may stay", talk(Frame("join", topic = key.lanTopic).encode(), good.encode()))
+        assertEquals(1, got.size)
+        lan.close()
+    }
+
+    @Test fun throughTheServer() {
+        val port = freePort()
+        startServer(port, "SF_RELAY_KEYS" to "0123456789abcdef", "SF_RELAY_PUBLIC_IP" to "203.0.113.5")
+        val url = "ws://127.0.0.1:$port"
+        val baby = Phone(Role.BABY); val parent = Phone(Role.PARENT)
+        onThread { baby.signaling.add("p", key, url, "0123456789abcdef"); parent.signaling.add("p", key, url, "wrong") }
+        eventually("both online") { baby.reachable > 0 && parent.reachable > 0 }
+        parent.send("hello"); eventually("hello") { baby.signals.any { it.k == "hello" } }
+        baby.send("offer"); eventually("offer") { parent.signals.any { it.k == "offer" } }
+        eventually("ice servers") { onThread { baby.signaling.iceServers("p").size == 2 && parent.signaling.iceServers("p").size == 1 } }
+        assertTrue(onThread { baby.signaling.hasRelay("p") }); assertFalse(onThread { parent.signaling.hasRelay("p") })
+        assertTrue("bad-relay-key" in parent.errors)
+
+        // The server restarts: both come back without help.
+        val before = parent.reachable
+        server!!.destroy(); server!!.waitFor()
+        startServer(port)
+        eventually("reconnect", 20_000) { parent.reachable > before }
+        parent.send("again"); eventually("again") { baby.signals.any { it.k == "again" } }
+    }
+
+    @Test fun lanAndServerTogetherDeliverOnce() {
+        val port = freePort()
+        startServer(port)
+        val url = "ws://127.0.0.1:$port"
+        val baby = Phone(Role.BABY); val parent = Phone(Role.PARENT)
+        val lan = onThread { baby.signaling.listen(0).also { baby.signaling.add("p", key, url, null) } }
+        onThread { parent.signaling.add("p", key, url, null, listOf(InetSocketAddress("127.0.0.1", lan))) }
+        eventually("both ways") { parent.reachable >= 2 }
+        repeat(20) { parent.send("m$it") }
+        eventually("all") { baby.signals.size >= 20 }
+        Thread.sleep(300)
+        assertEquals((0 until 20).map { "m$it" }, baby.signals.map { it.k })
+    }
+}

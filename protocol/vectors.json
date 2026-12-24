@@ -1,0 +1,13 @@
+{
+  "pairKey": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+  "serverTopic": "ce035264069e42089edfd52a7cb0ffff",
+  "lanTopic": "27bbdce7fe54d041debea6d1a2512158",
+  "babyToParent": "dLsjkc1k4mvhp/fISvwjOyBe2O62hpReZ8psMGHdo1M=",
+  "parentToBaby": "mBHri9RZ5/Bi5t95028O1OiyizHTzaWMjqbR0NyWM88=",
+  "envelope": {
+    "sender": "baby", "aad": "server topic",
+    "nonce": "ZGVmZ2hpamtsbW5v",
+    "plaintext": "{\"k\":\"bye\",\"v\":1,\"min\":1,\"sid\":\"0011223344556677\",\"n\":1}",
+    "sealed": "ZGVmZ2hpamtsbW5vV7OKc4xXiWOj5Wz3x0jsXdtXtTM7TYIlV7Ad4BsNI93q75+fKSQb4EK3Rup8wiN2E+42tg2qxUE3CUNWOZ2FaFX1ZMlG47Ym"
+  }
+}

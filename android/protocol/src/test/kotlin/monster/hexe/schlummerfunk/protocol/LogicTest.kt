@@ -1,0 +1,212 @@
+package monster.hexe.schlummerfunk.protocol
+
+import kotlin.math.PI
+import kotlin.math.sin
+import kotlin.random.Random
+import org.junit.Assert.*
+import org.junit.Test
+
+class LogicTest {
+    /** A baby phone and a network that can be broken, driven by a fake clock. */
+    private class World : ParentLink.Actions {
+        var now = 0L
+        var signaling = true
+        var mediaPath = true
+        var babyAlive = true
+        /** Sessions break when the path changes, until an ICE restart. */
+        var session = ""
+        var sessionWorks = false
+        var iceRestartHelps = true
+        var hellos = mutableListOf<Long>()
+        var restarts = 0
+        var lastAlive = -100_000L
+        val link = ParentLink(this)
+
+        override fun reset(sid: String) { session = ""; sessionWorks = false; lastAlive = -100_000 }
+        override fun sendHello(sid: String) {
+            hellos += now
+            if (signaling && babyAlive) pendingOffer = sid
+        }
+        override fun sendRestart() {
+            restarts++
+            if (signaling && babyAlive && iceRestartHelps && session.isNotEmpty()) sessionWorks = mediaPath
+        }
+        var pendingOffer: String? = null
+
+        fun run(ms: Long) {
+            val end = now + ms
+            while (now < end) {
+                now += 500
+                pendingOffer?.let { sid ->
+                    pendingOffer = null
+                    if (link.onOffer(now, sid)) { session = sid; sessionWorks = mediaPath }
+                }
+                if (sessionWorks && babyAlive && now % 2000 == 0L) lastAlive = now
+                link.tick(now, now - lastAlive < ParentLink.ALIVE_MS)
+            }
+        }
+    }
+
+    @Test fun connectsAndStaysConnected() = World().run {
+        link.start(now); run(5000)
+        assertEquals(ParentLink.State.CONNECTED, link.state)
+        run(8 * 3600_000L)
+        assertEquals(ParentLink.State.CONNECTED, link.state)
+        assertEquals(1, hellos.size); assertEquals(0, restarts)
+    }
+
+    @Test fun healsAfterShortBreak() = World().run {
+        link.start(now); run(5000)
+        sessionWorks = false
+        run(12_000)
+        assertEquals(ParentLink.State.CONNECTED, link.state)
+        assertTrue(now - lastAlive < 3000); assertEquals("no new session", 1, hellos.size)
+    }
+
+    @Test fun rebuildsWhenRestartDoesNotHelp() = World().run {
+        link.start(now); run(5000)
+        iceRestartHelps = false; sessionWorks = false
+        run(27_000) // below the alarm limit of 30 s
+        assertEquals(ParentLink.State.CONNECTED, link.state)
+        assertTrue(hellos.size > 1)
+    }
+
+    @Test fun neverGivesUp() = World().run {
+        link.start(now); run(5000)
+        signaling = false; sessionWorks = false; mediaPath = false
+        run(5 * 3600_000L)
+        val recent = hellos.takeLast(20).zipWithNext { a, b -> b - a }
+        assertTrue("retries at least every 15 s: $recent", recent.all { it <= 15_000 })
+        signaling = true; mediaPath = true
+        run(20_000)
+        assertEquals(ParentLink.State.CONNECTED, link.state)
+    }
+
+    @Test fun reachableAgainMeansNoWaiting() = World().run {
+        babyAlive = false
+        link.start(now); run(60_000)
+        babyAlive = true
+        link.onReachable(now); run(2500)
+        assertTrue(now - lastAlive < 2500)
+    }
+
+    @Test fun mediaThatNeverConnectsIsRetriedWithNewSession() = World().run {
+        mediaPath = false
+        link.start(now); run(120_000)
+        assertTrue(hellos.size >= 5)
+        mediaPath = true; run(30_000)
+        assertEquals(ParentLink.State.CONNECTED, link.state)
+    }
+
+    @Test fun offerOfAnOldSessionIsIgnored() = World().run {
+        link.start(now)
+        assertFalse(link.onOffer(now, "other")); assertFalse(link.onOffer(now, null))
+        link.stop(); assertFalse(link.onOffer(now, link.sid))
+    }
+
+    @Test fun randomFailuresAlwaysEndConnected() {
+        repeat(200) { seed ->
+            val random = Random(seed)
+            World().run {
+                link.start(now)
+                repeat(40) {
+                    when (random.nextInt(6)) {
+                        0 -> signaling = random.nextBoolean()
+                        1 -> { mediaPath = random.nextBoolean(); if (!mediaPath) sessionWorks = false }
+                        2 -> { babyAlive = random.nextBoolean(); if (!babyAlive) sessionWorks = false }
+                        3 -> iceRestartHelps = random.nextBoolean()
+                        4 -> link.onNetworkChange(now)
+                        5 -> link.onFailed(now)
+                    }
+                    run(random.nextLong(1, 60) * 500)
+                }
+                signaling = true; mediaPath = true; babyAlive = true
+                run(60_000)
+                assertEquals("seed $seed", ParentLink.State.CONNECTED, link.state)
+                assertTrue("seed $seed", now - lastAlive < 3000)
+            }
+        }
+    }
+
+    @Test fun linkHealth() {
+        val w = LinkWatch(0)
+        assertEquals(LinkHealth.WAITING, w.health(59_000, 10_000, 30_000))
+        assertEquals(LinkHealth.LOST, w.health(60_000, 10_000, 30_000))
+        w.alive(70_000)
+        assertEquals(LinkHealth.OK, w.health(79_000, 10_000, 30_000))
+        assertEquals(LinkHealth.WARNING, w.health(80_000, 10_000, 30_000))
+        assertEquals(LinkHealth.LOST, w.health(100_000, 10_000, 30_000))
+    }
+
+    @Test fun silencedConnectionAlarmComesBack() {
+        val book = AlarmBook(300_000)
+        assertTrue(book.set("a", AlarmReason.CONNECTION, true))
+        assertFalse(book.set("a", AlarmReason.CONNECTION, true))
+        book.set("a", AlarmReason.NOISE, true)
+        assertEquals(2, book.ringing(0).size)
+        book.silence(0)
+        assertTrue(book.ringing(299_999).isEmpty())
+        assertEquals(listOf("a" to AlarmReason.CONNECTION), book.ringing(300_000))
+        book.set("a", AlarmReason.CONNECTION, false)
+        assertTrue(book.ringing(300_001).isEmpty())
+        assertTrue("a new problem rings at once", book.set("a", AlarmReason.CONNECTION, true))
+        assertEquals(1, book.ringing(300_002).size)
+    }
+
+    @Test fun batteryWarnsOncePerLimit() {
+        val b = BatteryWatch()
+        val warned = (100 downTo 1).filter { b.update(it, false) }
+        assertEquals(listOf(20, 10, 5), warned)
+        assertFalse(b.update(5, true)); assertTrue(b.update(5, false)); assertFalse(b.update(null, null))
+    }
+
+    private fun tone(amplitude: Int, samples: Int = 480) = ByteArray(samples * 2).also {
+        for (i in 0 until samples) {
+            val v = (amplitude * sin(2 * PI * 1000 * i / 48000)).toInt()
+            it[2 * i] = v.toByte(); it[2 * i + 1] = (v shr 8).toByte()
+        }
+    }
+
+    @Test fun micLevelAndFailures() {
+        var now = 0L
+        val mic = MicMeter { now }
+        fun feed(ms: Int, amplitude: Int) = repeat(ms / 10) { now += 10; mic.onSamples(tone(amplitude), 48000, 1) }
+        feed(1000, 32767)
+        assertEquals(-3f, mic.takeLevel(), 0.2f)
+        feed(1000, 33)
+        assertEquals(-63f, mic.takeLevel(), 1.5f)
+        assertEquals(MicMeter.Status.OK, mic.status())
+        feed(9000, 0); assertEquals(MicMeter.Status.OK, mic.status())
+        feed(2000, 0); assertEquals(MicMeter.Status.SILENT, mic.status())
+        feed(20, 5); assertEquals(MicMeter.Status.OK, mic.status())
+        now += 6000; assertEquals(MicMeter.Status.DEAD, mic.status())
+        mic.reset(); assertEquals(MicMeter.Status.OK, mic.status())
+    }
+
+    @Test fun noiseGate() {
+        val gate = NoiseGate()
+        val limit = NoiseGate.threshold(50)
+        assertEquals(-40f, limit)
+        var alerts = 0
+        fun feed(from: Long, to: Long, db: Float) { for (t in from until to step 250) if (gate.onLevel(t, db, limit)) alerts++ }
+        feed(0, 5000, -60f); assertFalse(gate.open)
+        gate.onLevel(5000, -10f, limit); assertTrue(gate.open) // one bang
+        feed(5250, 20_000, -60f); assertFalse(gate.open); assertEquals(0, alerts)
+        feed(20_000, 30_000, -20f); assertEquals("one alert per crying", 1, alerts)
+        feed(30_000, 60_000, -60f); feed(60_000, 62_000, -20f); assertEquals(2, alerts)
+    }
+
+    @Test fun motion() {
+        val size = MotionDetector.WIDTH * MotionDetector.HEIGHT
+        val random = Random(1)
+        fun scene(light: Int, movedPixels: Int = 0) = IntArray(size) { 80 + light + random.nextInt(-4, 5) + if (it < movedPixels) 60 else 0 }
+        val d = MotionDetector()
+        var now = 0L
+        fun feed(n: Int, light: Int = 0, moved: Int = 0) = (1..n).count { now += 500; d.onImage(now, scene(light, if (it % 2 == 0) moved else 0), 2) }
+        assertEquals("noise of the camera", 0, feed(200))
+        assertEquals("light goes on", 0, feed(20, light = 70))
+        assertEquals(1, feed(20, light = 70, moved = 80))
+        assertEquals("pause between alerts", 0, feed(20, light = 70, moved = 80))
+        assertEquals(1, feed(60, light = 70, moved = 80))
+    }
+}

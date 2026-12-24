@@ -30,6 +30,7 @@ The plaintext is a JSON object (a *signal*). Unknown fields and unknown `k` valu
 | `sid` | random session id of the sender |
 | `to` | session id of the receiver; all kinds but `hello` with another `to` are dropped |
 | `name` | device name (`hello`, `offer`) |
+| `re` | `offer`: number of the offer; `answer`: number of the offer it answers |
 | `sdp` | `offer`, `answer` |
 | `cand`, `mid`, `mline` | `cand`: one ICE candidate |
 
@@ -71,7 +72,7 @@ Both are pre-negotiated. Messages are JSON with a kind `k`.
 | `talk` | parent → baby | `on` |
 | `sound` | parent → baby | `on`, `name` (`white`, `pink`, `brown`, `file`), `volume` 0–100, `minutes` (0 = endless) |
 | `caps` | baby → parent | `videoAllowed`, `hasFile` |
-| `event` | baby → parent | `name` (`motion`, `hot`, `videoOff`, `unplugged`, `lowBattery`) |
+| `event` | baby → parent | `name` (`motion`, `videoOff`) |
 
 ## Server connection
 

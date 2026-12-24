@@ -1,0 +1,148 @@
+package monster.hexe.schlummerfunk.protocol
+
+import kotlinx.serialization.DeserializationStrategy
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+
+const val PROTOCOL_VERSION = 1
+const val PROTOCOL_MIN_VERSION = 1
+
+object Wire {
+    val json = Json { ignoreUnknownKeys = true; explicitNulls = false; encodeDefaults = false; coerceInputValues = true }
+
+    /** Null instead of an exception: the input comes from the network. */
+    fun <T> decode(type: DeserializationStrategy<T>, text: String): T? = try {
+        json.decodeFromString(type, text)
+    } catch (_: IllegalArgumentException) {
+        null
+    }
+}
+
+/** The encrypted messages that set up a session. See PROTOCOL.md. */
+@Serializable
+data class Signal(
+    val k: String = "",
+    val v: Int = 0,
+    val min: Int = 0,
+    val sid: String = "",
+    val to: String? = null,
+    val n: Int = 0,
+    val name: String? = null,
+    /** Number of the offer; an answer repeats it, so that it cannot be taken for the answer to a newer offer. */
+    val re: Int? = null,
+    val sdp: String? = null,
+    val cand: String? = null,
+    val mid: String? = null,
+    val mline: Int? = null,
+    val pub: String? = null,
+) {
+    val compatible: Boolean get() = v >= PROTOCOL_MIN_VERSION && min <= PROTOCOL_VERSION
+
+    companion object {
+        const val HELLO = "hello"
+        const val OFFER = "offer"
+        const val ANSWER = "answer"
+        const val CANDIDATE = "cand"
+        const val RESTART = "restart"
+        const val BYE = "bye"
+        const val PAIR_REQUEST = "pair-req"
+        const val PAIR_OK = "pair-ok"
+        const val PAIR_NO = "pair-no"
+    }
+}
+
+/** Messages of the unreliable `live` channel. */
+@Serializable
+data class Live(
+    val k: String = "",
+    val n: Int = 0,
+    val bat: Int? = null,
+    val chg: Boolean? = null,
+    val hot: Boolean? = null,
+    val mic: String? = null,
+    val video: Boolean? = null,
+    val sound: Boolean? = null,
+    val db: Float? = null,
+) {
+    companion object {
+        const val HEARTBEAT = "hb"
+        const val LEVEL = "lvl"
+    }
+}
+
+/** Messages of the reliable `ctl` channel. */
+@Serializable
+data class Ctl(
+    val k: String = "",
+    val want: Want? = null,
+    val on: Boolean? = null,
+    val name: String? = null,
+    val volume: Int? = null,
+    val minutes: Int? = null,
+    val videoAllowed: Boolean? = null,
+    val hasFile: Boolean? = null,
+) {
+    companion object {
+        const val WANT = "want"
+        const val TALK = "talk"
+        const val SOUND = "sound"
+        const val CAPS = "caps"
+        const val EVENT = "event"
+    }
+}
+
+/** What one parent phone wants from the camera of the baby phone. */
+@Serializable
+data class Want(
+    val video: Boolean = false,
+    val motion: Boolean = false,
+    val motionLevel: Int = 2,
+    val torch: Boolean = false,
+    val boost: Boolean = false,
+    val camera: String = "back",
+)
+
+/** Messages between phone and server, and between phones on the LAN. */
+@Serializable
+data class Frame(
+    val t: String = "",
+    val v: Int? = null,
+    val topic: String? = null,
+    val role: String? = null,
+    val data: String? = null,
+    val relayKey: String? = null,
+    val online: Boolean? = null,
+    val code: String? = null,
+    val servers: List<IceServer>? = null,
+    val relay: Boolean? = null,
+    val ttl: Int? = null,
+) {
+    fun encode(): String = Wire.json.encodeToString(serializer(), this)
+
+    companion object {
+        fun decode(text: String): Frame? = Wire.decode(serializer(), text)
+    }
+}
+
+@Serializable
+data class IceServer(val urls: List<String> = emptyList(), val username: String? = null, val credential: String? = null)
+
+/** Numbers outgoing signals of one session. */
+class SignalSequence {
+    private var next = 0
+
+    @Synchronized
+    fun number(signal: Signal): Signal = signal.copy(n = ++next)
+}
+
+/** Signals can arrive twice, through LAN and server. True for the first copy only. */
+class SignalFilter {
+    private val seen = LinkedHashSet<String>()
+
+    @Synchronized
+    fun isNew(signal: Signal): Boolean {
+        if (!seen.add(signal.sid + "/" + signal.n)) return false
+        if (seen.size > 2000) seen.remove(seen.first())
+        return true
+    }
+}
