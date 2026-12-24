@@ -24,12 +24,12 @@ All content is end-to-end encrypted between the phones. The server never sees au
 From the GitHub release (use `arm64` instead of `amd64` where needed):
 
 ```sh
-V=v0.1.0
+V=v0.1.3
 B=https://github.com/close2/schlummerfunk/releases/download/$V
 curl -fLO $B/schlummerfunk-server-linux-amd64 -fLO $B/SHA256SUMS
 sha256sum --ignore-missing -c SHA256SUMS
 install -m 755 schlummerfunk-server-linux-amd64 /usr/local/bin/schlummerfunk-server
-schlummerfunk-server -version      # prints v0.1.0
+schlummerfunk-server -version      # prints v0.1.3
 ```
 
 Or build it:
