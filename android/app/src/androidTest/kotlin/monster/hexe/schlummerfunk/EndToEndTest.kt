@@ -51,6 +51,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -193,6 +194,46 @@ class EndToEndTest {
         eventually("recovers by itself") { parent.state().run { !ringing || problems.none { it.reason == AlarmReason.CONNECTION } } && seen().health == LinkHealth.OK }
     }
 
+    /** Needs root, which emulator images without Play Store offer. */
+    private fun firewall(rule: String) = device.executeShellCommand("su 0 iptables $rule")
+
+    @Test fun badNetwork() {
+        assumeTrue("no root", device.executeShellCommand("su 0 id").contains("uid=0"))
+        val baby = Phone(Role.BABY, "baby")
+        val parent = Phone(Role.PARENT, "parent")
+        val port = baby.on { baby.signaling.listen(0) }
+        val key = Crypto.randomBytes(32).toBase64()
+        baby.start(StoredPair("p", "Parent", Role.BABY, key, ""))
+        parent.start(StoredPair("p", "Baby", Role.PARENT, key, "", lan = listOf("127.0.0.1:$port")))
+        fun seen() = parent.state().babies.single()
+        try {
+            eventually("connected") { seen().health == LinkHealth.OK }
+
+            // Every fourth packet is lost for 30 seconds: no alarm.
+            firewall("-I INPUT -p udp -m statistic --mode random --probability 0.25 -j DROP")
+            val end = SystemClock.elapsedRealtime() + 30_000
+            while (SystemClock.elapsedRealtime() < end) {
+                assertTrue("alarm because of packet loss", seen().health != LinkHealth.LOST)
+                Thread.sleep(250)
+            }
+            firewall("-D INPUT -p udp -m statistic --mode random --probability 0.25 -j DROP")
+            eventually("normal again") { seen().health == LinkHealth.OK }
+
+            // Nothing gets through: alarm. Then everything heals without help.
+            firewall("-I INPUT -p udp -j DROP")
+            firewall("-I INPUT -p tcp --dport $port -j DROP")
+            eventually("alarm") { parent.state().ringing }
+            Thread.sleep(20_000)
+            firewall("-D INPUT -p udp -j DROP")
+            firewall("-D INPUT -p tcp --dport $port -j DROP")
+            val restored = SystemClock.elapsedRealtime()
+            eventually("heals", 60) { seen().health == LinkHealth.OK && !parent.state().ringing }
+            android.util.Log.i("schlummerfunk", "TEST healed after ${SystemClock.elapsedRealtime() - restored} ms")
+        } finally {
+            firewall("-F INPUT")
+        }
+    }
+
     @Test fun babyPhoneWithUserInterface() {
         device.wait(Until.hasObject(By.text(context.getString(R.string.welcome))), 10_000)
         screenshot("1-welcome")
@@ -209,7 +250,7 @@ class EndToEndTest {
         screenshot("3-confirm")
         tap(R.string.allow)
         eventually("both paired") { pair != null && client.state.value.pairs.size == 1 }
-        assertEquals("both know the same pair", pair.id, client.state.value.pairs.single().id)
+        assertEquals("both know the same pair", pair!!.id, client.state.value.pairs.single().id)
         tap(R.string.ok)
         screenshot("4-home")
         tap(R.string.start)

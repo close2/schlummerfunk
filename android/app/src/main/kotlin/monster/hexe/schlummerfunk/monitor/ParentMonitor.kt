@@ -247,7 +247,11 @@ class ParentMonitor(
             val s = session ?: return
             if (signal.to != s.sid) return
             when (signal.k) {
-                Signal.BYE -> { stopped = true; Diag.log("baby phone was stopped") }
+                Signal.BYE -> {
+                    stopped = true
+                    Diag.log("session ended by the baby phone")
+                    link.onBye(SystemClock.elapsedRealtime())
+                }
                 Signal.OFFER -> {
                     if (!signal.compatible || signal.sdp == null) { outdated = true; return }
                     outdated = false

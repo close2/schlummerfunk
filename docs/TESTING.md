@@ -1,0 +1,57 @@
+# Testing a night
+
+Do this **while an adult is near the child anyway**. Until version 1.0 do not rely on this app alone.
+
+## Preparation
+
+1. Install the same APK on both phones, choose the roles, pair them.
+2. On both phones open **Check before the night** and work through the list. On Samsung phones the items about
+   sleeping apps and automatic restart matter most.
+3. Test the alarm on the parent phone.
+
+## Combinations
+
+Test the Pixel and the Samsung in both roles. The parent phone **unplugged, lying still, with the screen off** is the hardest case.
+
+| # | Baby phone | Parent phone | Network |
+|---|---|---|---|
+| 1 | Pixel, charging | Samsung, unplugged, screen off | same Wi-Fi |
+| 2 | Samsung, charging, screen off | Pixel, unplugged, screen off | same Wi-Fi |
+| 3 | Samsung, charging, night screen | Pixel, charging, night screen | same Wi-Fi |
+| 4 | any | any, Wi-Fi off | baby on Wi-Fi, parent on mobile data |
+
+## Short tests (about 20 minutes)
+
+| Do this | Expected |
+|---|---|
+| Speak quietly next to the baby phone | heard after less than a second |
+| Switch off Wi-Fi on the baby phone (no SIM) | warning after 10 s, alarm after 30 s |
+| Switch it on again | connected and quiet within 30 s |
+| Switch off Wi-Fi on the parent phone (with mobile data) | changes to "direct" or "relayed", no alarm if faster than 30 s |
+| Switch the internet router off, Wi-Fi stays on | sound continues |
+| Stop the server | sound continues, "Server not reachable" |
+| Call the baby phone | alarm "microphone is not working"; sound returns after the call |
+| Call the parent phone | the call works; sound returns after the call |
+| Unplug the baby phone | alarm "no longer charging" |
+| Swipe the app away on the baby phone | sound continues |
+| Swipe the app away on the parent phone | sound continues |
+| Restart the baby phone | alarm on the parent phone, "Tap to resume" on the baby phone after unlocking |
+| "Force stop" on the baby phone (app settings) | alarm on the parent phone |
+| "Force stop" on the parent phone | **nothing happens.** Android also removes the watchdog alarm. Only the user can do this |
+| Kill the parent process as the system would (below) | the app returns by itself and rings |
+| Parent phone with Bluetooth headphones, then cause an alarm | alarm comes from the phone, too |
+| "Do not disturb" on the parent phone, then cause an alarm | alarm sounds, except with "total silence" |
+
+```sh
+adb shell run-as monster.hexe.schlummerfunk.debug sh -c 'kill -9 $(pidof monster.hexe.schlummerfunk.debug:monitor)'
+adb shell dumpsys deviceidle force-idle      # doze at once; undo: adb shell dumpsys deviceidle unforce
+```
+
+## The night
+
+Let it run for 10 hours. In the morning, on **both** phones: Settings → **Share technical report**. Note the battery level at the start and at the end.
+
+**Passed** if every interruption either healed within 30 seconds or rang.
+
+In the report of the parent phone search for `connection`, `tick failed`, `watchdog`, `service created`.
+Every 5 minutes there is a line with route, delay and lost packets.

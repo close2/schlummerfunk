@@ -98,6 +98,14 @@ class LogicTest {
         assertEquals(ParentLink.State.CONNECTED, link.state)
     }
 
+    @Test fun byeStartsOverAtOnce() = World().run {
+        link.start(now); run(5000)
+        val old = link.sid
+        link.onBye(now); run(3000)
+        assertNotEquals(old, link.sid); assertEquals(ParentLink.State.CONNECTED, link.state)
+        link.stop(); link.onBye(now); assertEquals(ParentLink.State.STOPPED, link.state)
+    }
+
     @Test fun offerOfAnOldSessionIsIgnored() = World().run {
         link.start(now)
         assertFalse(link.onOffer(now, "other")); assertFalse(link.onOffer(now, null))

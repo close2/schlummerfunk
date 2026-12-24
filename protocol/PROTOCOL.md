@@ -44,7 +44,7 @@ Devices use `min(v, peer v)`. If that is below either side's `min`, both show "p
 3. The parent sends `answer`; both sides send `cand`.
 4. To repair a session the parent sends `restart`; the baby sends an `offer` with an ICE restart.
    If this does not help, the parent starts again with a new `sid`.
-5. `bye` announces an intended end by the baby phone.
+5. `bye` says that the baby phone has ended the session, or does not know it (any more). The parent starts again with a new `sid`.
 
 Signals may arrive through the LAN and the server at the same time. The receiver ignores duplicates:
 every signal has a counter `n` that grows within a `sid`, and a pair (`sid`, `n`) is handled once.

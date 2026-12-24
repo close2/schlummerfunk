@@ -16,6 +16,7 @@ import monster.hexe.schlummerfunk.connection.Camera
 import monster.hexe.schlummerfunk.connection.CameraConfig
 import monster.hexe.schlummerfunk.connection.Rtc
 import monster.hexe.schlummerfunk.connection.Session
+import monster.hexe.schlummerfunk.protocol.Crypto
 import monster.hexe.schlummerfunk.protocol.Ctl
 import monster.hexe.schlummerfunk.protocol.Live
 import monster.hexe.schlummerfunk.protocol.MicMeter
@@ -145,10 +146,15 @@ class BabyMonitor(
             if (current?.session?.peerSid == signal.sid) return current.session.repeatOffer()
             drop(id, "replaced")
             val now = SystemClock.elapsedRealtime()
-            val session = Session(scope, r, Role.BABY, monster.hexe.schlummerfunk.protocol.Crypto.randomId(), settings.deviceName, signaling.iceServers(id), this)
+            val session = Session(scope, r, Role.BABY, Crypto.randomId(), settings.deviceName, signaling.iceServers(id), this)
             sessions[id] = Listener(pair, session, now)
             session.startAsBaby(signal.sid, audioTrack ?: return)
             changed()
+            return
+        }
+        if (signal.k == Signal.RESTART && signal.sid != current?.session?.peerSid) {
+            // From before a restart of this app: a new session is faster than a repair.
+            signaling.send(id, Signal(Signal.BYE, 1, 1, Crypto.randomId(), signal.sid))
             return
         }
         if (current == null || signal.sid != current.session.peerSid || signal.to != current.session.sid) return

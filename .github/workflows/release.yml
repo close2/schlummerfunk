@@ -1,0 +1,38 @@
+# A tag like v0.1.0 creates a draft release with server binaries and, if the signing secrets exist, a signed APK.
+name: release
+on:
+  push: { tags: ["v*"] }
+permissions: { contents: write }
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      SF_KEYSTORE_BASE64: ${{ secrets.SF_KEYSTORE_BASE64 }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version-file: server/go.mod, cache-dependency-path: server/go.sum }
+      - name: Server
+        run: |
+          mkdir -p dist && cd server && go test ./...
+          for arch in amd64 arm64; do
+            CGO_ENABLED=0 GOARCH=$arch go build -trimpath -ldflags="-s -w -X main.version=$GITHUB_REF_NAME" -o ../dist/schlummerfunk-server-linux-$arch .
+          done
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21 }
+      - name: App
+        if: env.SF_KEYSTORE_BASE64 != ''
+        env:
+          SF_KEYSTORE: ${{ runner.temp }}/release.jks
+          SF_KEYSTORE_PASSWORD: ${{ secrets.SF_KEYSTORE_PASSWORD }}
+          SF_KEY_ALIAS: ${{ secrets.SF_KEY_ALIAS }}
+          SF_KEY_PASSWORD: ${{ secrets.SF_KEY_PASSWORD }}
+        run: |
+          echo "$SF_KEYSTORE_BASE64" | base64 -d > "$SF_KEYSTORE"
+          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --install "platforms;android-37.2" "build-tools;36.0.0" | tail -1
+          cd android && ./gradlew :app:assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk ../dist/schlummerfunk-$GITHUB_REF_NAME.apk
+          rm "$SF_KEYSTORE"
+      - run: cd dist && sha256sum * > SHA256SUMS
+      - run: gh release create "$GITHUB_REF_NAME" --draft --generate-notes dist/*
+        env: { GH_TOKEN: "${{ github.token }}" }

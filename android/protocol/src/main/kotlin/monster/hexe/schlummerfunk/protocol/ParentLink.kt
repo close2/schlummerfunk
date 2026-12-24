@@ -74,6 +74,11 @@ class ParentLink(private val actions: Actions) {
         }
     }
 
+    /** The baby phone has closed the session, or does not know it because its app was restarted. */
+    fun onBye(now: Long) {
+        if (state != State.STOPPED && state != State.SEARCHING) newSession(now)
+    }
+
     private fun repair(now: Long) {
         state = State.REPAIRING
         since = now
