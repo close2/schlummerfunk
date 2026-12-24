@@ -235,9 +235,10 @@ class BabyMonitor(
                 applyWants()
                 sessions.values.forEach { it.session.send(Ctl(Ctl.EVENT, name = "videoOff")) }
             }
-            // The recorder died, for example because another app or a call took the microphone.
-            if (status == MicMeter.Status.DEAD && !ok && now - lastRebuild > 60_000) {
-                Diag.log("microphone is dead, starting audio again")
+            // The recorder died, or Android has muted it, for example because another app or a call took the microphone.
+            // Muting usually ends by itself, but not after a crash of Android's audio service.
+            if (!ok && status != MicMeter.Status.OK && (lastRebuild == 0L || now - lastRebuild > if (status == MicMeter.Status.DEAD) 60_000 else 300_000)) {
+                Diag.log("microphone is $status, starting audio again")
                 lastRebuild = now
                 tearDown()
                 build()

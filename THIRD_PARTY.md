@@ -5,6 +5,7 @@
 | [WebRTC](https://webrtc.org), built by [webrtc-sdk](https://github.com/webrtc-sdk/android) | BSD-3-Clause, MIT |
 | Kotlin, kotlinx.coroutines, kotlinx.serialization | Apache-2.0 |
 | AndroidX, Jetpack Compose | Apache-2.0 |
+| Material symbols (icons) | Apache-2.0 |
 | OkHttp, Okio | Apache-2.0 |
 | ZXing, zxing-android-embedded | Apache-2.0 |
 | [LiteRT](https://github.com/google-ai-edge/LiteRT) and the [YAMNet](https://github.com/tensorflow/models/tree/master/research/audioset/yamnet) sound model | Apache-2.0 |

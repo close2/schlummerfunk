@@ -51,6 +51,7 @@ import monster.hexe.schlummerfunk.protocol.parseHostPort
 import monster.hexe.schlummerfunk.protocol.toBase64
 import monster.hexe.schlummerfunk.ui.Client
 import monster.hexe.schlummerfunk.ui.MainActivity
+import kotlin.random.Random
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -148,6 +149,8 @@ class EndToEndTest {
         for (p in listOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA, Manifest.permission.POST_NOTIFICATIONS)) try {
             instrumentation.uiAutomation.grantRuntimePermission(context.packageName, p)
         } catch (_: SecurityException) { } // does not exist in older versions
+        // A quiet room, about -66 dB. The microphone of an emulator sometimes delivers only zeros, which is a reason to ring.
+        Rtc.babyVoice = { buffer -> for (i in 0 until buffer.capacity() / 2) { val s = Random.nextInt(-28, 29); buffer.put(2 * i, s.toByte()); buffer.put(2 * i + 1, (s shr 8).toByte()) } }
         device.wakeUp()
         device.executeShellCommand("wm dismiss-keyguard")
         client = Client(context)
@@ -162,6 +165,7 @@ class EndToEndTest {
 
     @After fun tearDown() {
         Rtc.parentVoice = null
+        Rtc.babyVoice = null
         client.send(Command.Stop)
         eventually("service stops") { !client.state.value.running }
         phones.forEach { it.stop(); it.on { it.signaling.close() }; it.scope.cancel(); it.thread.quitSafely() }
@@ -415,6 +419,7 @@ class EndToEndTest {
         val baby = startParentWithUserInterface()
         screenshot("6-parent-running")
         tap(R.string.more)
+        Thread.sleep(1500)
         screenshot("6a-parent-more")
         tap(R.string.more)
         tap(R.string.dark)

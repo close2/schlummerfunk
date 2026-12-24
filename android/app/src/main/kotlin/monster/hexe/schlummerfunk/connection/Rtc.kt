@@ -36,7 +36,7 @@ class Rtc(context: Context, role: Role, onPlayed: ((ByteArray, Int, Int) -> Unit
             .setPlaybackSamplesReadyCallback { s -> onPlayed?.invoke(s.data, s.sampleRate, s.channelCount) }
             .setAudioBufferCallback { buffer, _, _, _, bytes, time ->
                 if (bytes == 0) waitForNextSilence() // the microphone is closed
-                else if (role == Role.PARENT) parentVoice?.invoke(buffer)
+                else (if (role == Role.PARENT) parentVoice else babyVoice)?.invoke(buffer)
                 time
             }
             .setSamplesReadyCallback { s -> onSamples?.invoke(s.data, s.sampleRate, s.channelCount) }
@@ -84,8 +84,9 @@ class Rtc(context: Context, role: Role, onPlayed: ((ByteArray, Int, Int) -> Unit
     }
 
     companion object {
-        /** For tests: replaces what the microphone of a parent phone hears. */
+        /** For tests: replaces what the microphone hears. Emulators often deliver nothing at all. */
         @Volatile var parentVoice: ((java.nio.ByteBuffer) -> Unit)? = null
+        @Volatile var babyVoice: ((java.nio.ByteBuffer) -> Unit)? = null
 
         /** No processing: no noise suppression that swallows breathing, no automatic gain that pumps up silence. */
         fun babyAudioConstraints() = MediaConstraints().apply {

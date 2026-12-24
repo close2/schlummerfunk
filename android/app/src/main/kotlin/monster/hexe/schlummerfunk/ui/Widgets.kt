@@ -1,5 +1,6 @@
 package monster.hexe.schlummerfunk.ui
 
+import android.os.Build
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.compose.animation.animateColorAsState
@@ -100,7 +101,7 @@ private fun part(db: Float) = ((db + 70) / 60).coerceIn(0f, 1f)
 fun Orb(color: Color, db: Float?, noisy: Boolean, threshold: Float? = null, size: Dp = 220.dp, content: @Composable ColumnScope.() -> Unit) {
     val glow by animateColorAsState(color, label = "glow")
     val level by animateFloatAsState(db?.let(::part) ?: 0f, tween(180), label = "level")
-    val track = MaterialTheme.colorScheme.surfaceVariant
+    val track = MaterialTheme.colorScheme.outlineVariant
     val mark = MaterialTheme.colorScheme.onSurface
     Box(Modifier.fillMaxWidth(), Alignment.Center) {
         Box(Modifier.size(size).drawBehind {
@@ -171,6 +172,7 @@ fun Confirm(title: String, text: String, yes: String, no: String = stringResourc
 @Composable
 fun VideoView(client: Client, id: String, modifier: Modifier) = AndroidView({ context ->
     SurfaceView(context).apply {
+        if (Build.VERSION.SDK_INT < 30) setZOrderOnTop(true) // older versions punch the hole for the picture too large
         holder.addCallback(object : SurfaceHolder.Callback {
             override fun surfaceCreated(h: SurfaceHolder) {}
             override fun surfaceChanged(h: SurfaceHolder, format: Int, width: Int, height: Int) = client.setSurface(id, h.surface)
