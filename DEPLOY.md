@@ -24,12 +24,12 @@ All content is end-to-end encrypted between the phones. The server never sees au
 From the GitHub release (use `arm64` instead of `amd64` where needed):
 
 ```sh
-V=v0.1.3
+V=v0.1.4
 B=https://github.com/close2/schlummerfunk/releases/download/$V
 curl -fLO $B/schlummerfunk-server-linux-amd64 -fLO $B/SHA256SUMS
 sha256sum --ignore-missing -c SHA256SUMS
 install -m 755 schlummerfunk-server-linux-amd64 /usr/local/bin/schlummerfunk-server
-schlummerfunk-server -version      # prints v0.1.3
+schlummerfunk-server -version      # prints v0.1.4
 ```
 
 Or build it:
@@ -118,7 +118,7 @@ Environment variables only. Every one has a default; an invalid value stops the 
 | `SF_TRUSTED_PROXIES` | `127.0.0.0/8,::1/128` | networks (CIDR) whose `X-Forwarded-For` is believed |
 | `SF_METRICS_LISTEN` | off | e.g. `127.0.0.1:9090`, serves Prometheus `/metrics`. Do not expose it |
 | `SF_STUN_LISTEN` | `:3478` | STUN and relay listener, IPv4 and IPv6; `off` disables it |
-| `SF_STUN_PUBLIC_PORT` | `3478` | port as seen from the internet |
+| `SF_STUN_PUBLIC_PORT` | `3478` | port of STUN and relay as seen from the internet. Also used for an external `SF_STUN_HOST`, so keep `3478` if you use one |
 | `SF_MAX_CONNECTIONS` | `5000` | all WebSocket connections |
 | `SF_MAX_CONNECTIONS_PER_IP` | `32` | per IPv4 address or IPv6 /64 |
 
@@ -174,6 +174,8 @@ Run these **from outside** your network:
 
 ```sh
 H=schlummerfunk.hexe.monster
+S=$H    # the value of SF_STUN_HOST, if you set it
+R=$H    # the value of SF_RELAY_HOST, or else of SF_RELAY_PUBLIC_IP (only with relay keys)
 
 # 1. Proxy and server: prints "ok"
 curl -fsS https://$H/healthz
@@ -184,7 +186,7 @@ curl -sS -i -N --http1.1 --max-time 3 -H 'Connection: Upgrade' -H 'Upgrade: webs
 
 # 3. STUN: must print the public address of the machine where you run it,
 #    not an address of the proxy, the container or the NAT
-python3 - "$H" <<'PY'
+python3 - "$S" <<'PY'
 import os, socket, struct, sys
 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(3)
 s.sendto(struct.pack("!HHI", 1, 0, 0x2112A442) + os.urandom(12), (sys.argv[1], 3478))
@@ -198,9 +200,9 @@ while i < len(d):
 PY
 
 # 4. Relay over TCP is reachable (only with relay keys)
-nc -vz $H 3478
+nc -vz $R 3478
 
-# 5. Relay certificate (only with SF_TLS_LISTEN)
+# 5. Relay certificate (only with SF_TLS_LISTEN). The name is SF_RELAY_HOST, or SF_PUBLIC_HOST if that is not set
 openssl s_client -connect $H:5349 -servername $H </dev/null 2>/dev/null | openssl x509 -noout -subject -enddate
 ```
 
