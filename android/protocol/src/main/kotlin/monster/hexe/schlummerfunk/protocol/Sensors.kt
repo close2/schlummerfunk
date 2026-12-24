@@ -78,7 +78,9 @@ class NoiseGate {
     private var loudUntil = 0L
     private var firstLoud = 0L
     private var hits = 0
-    private var alerted = false
+    /** The current noise is more than a single bang. */
+    var alerted = false
+        private set
 
     var open = false
         private set

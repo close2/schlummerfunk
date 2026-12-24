@@ -32,6 +32,14 @@ which rises from quiet to the volume set in the app within 30 s. Batteries and t
 was stopped on purpose, or was never found since the start, chimes for 20 s only.
 A watchdog in the system alarm manager sounds if the app itself dies.
 
+## Noise filter
+
+Off until the parents switch it on. The baby phone names sounds with the YAMNet model; the parent phone shows them.
+Only dogs, traffic and weather can be ignored, only if two looks in a row are certain and no voice, cry or alarm has more than a trace,
+and for at most 5 seconds at a time. If recognition is unsure, late or broken, the noise is let through.
+Measured before release: 40 recordings of crying babies and 120 of talking children, also at 2 to 5 % of the loudness: none was ever ignored.
+Mixed with louder traffic or barking, up to 8 % of the half seconds were.
+
 ## Staying awake
 
 - Foreground service with the matching types, partial wake lock, Wi-Fi lock.

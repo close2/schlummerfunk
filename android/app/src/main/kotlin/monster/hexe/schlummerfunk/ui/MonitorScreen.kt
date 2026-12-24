@@ -1,5 +1,6 @@
 package monster.hexe.schlummerfunk.ui
 
+import android.text.format.DateFormat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -19,21 +20,28 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import java.util.Date
+import kotlinx.coroutines.delay
 import monster.hexe.schlummerfunk.R
 import monster.hexe.schlummerfunk.common.BabyState
 import monster.hexe.schlummerfunk.common.Command
 import monster.hexe.schlummerfunk.common.Route
+import monster.hexe.schlummerfunk.common.Settings
 import monster.hexe.schlummerfunk.common.UiState
 import monster.hexe.schlummerfunk.monitor.MonitorService
 import monster.hexe.schlummerfunk.protocol.LinkHealth
+import monster.hexe.schlummerfunk.protocol.NoiseGate
+import monster.hexe.schlummerfunk.protocol.SoundKind
 import monster.hexe.schlummerfunk.protocol.Want
 
 @Composable
@@ -85,12 +93,12 @@ fun ParentPhoneView(state: UiState, client: Client, requestMic: () -> Boolean) {
         }
         if (state.ringing) Button({ client.send(Command.Silence) }, Modifier.fillMaxWidth().heightIn(min = 64.dp)) { Text(stringResource(R.string.silence)) }
     }
-    state.babies.forEach { BabyCard(it, state.pairs.find { p -> p.id == it.id }?.want ?: Want(), client, requestMic) }
+    state.babies.forEach { BabyCard(it, state.settings, state.pairs.find { p -> p.id == it.id }?.want ?: Want(), client, requestMic) }
     ServerLine(state)
 }
 
 @Composable
-private fun BabyCard(baby: BabyState, want: Want, client: Client, requestMic: () -> Boolean) {
+private fun BabyCard(baby: BabyState, settings: Settings, want: Want, client: Client, requestMic: () -> Boolean) {
     var more by rememberSaveable(baby.id) { mutableStateOf(false) }
     fun set(new: Want) = client.send(Command.SetWant(baby.id, new))
     Section(baby.name) {
@@ -105,7 +113,8 @@ private fun BabyCard(baby: BabyState, want: Want, client: Client, requestMic: ()
         if (baby.health != LinkHealth.OK && baby.secondsSilent > 5) Small(stringResource(R.string.silent_for, baby.secondsSilent))
         if (baby.stopped) Text(stringResource(R.string.baby_stopped), color = Warn)
         if (baby.outdated) Text(stringResource(R.string.outdated), color = Bad)
-        LevelBar(baby.level, baby.noisy)
+        LevelBar(baby.level, baby.noisy, NoiseGate.threshold(settings.sensitivity).takeIf { !baby.talking })
+        QuietTime(baby)
         if (!baby.micOk) Text(stringResource(R.string.alarm_microphone), color = Bad)
         baby.battery?.let {
             Small(stringResource(R.string.battery, it) + if (baby.charging == true) " · " + stringResource(R.string.charging) else "",
@@ -134,9 +143,66 @@ private fun BabyCard(baby: BabyState, want: Want, client: Client, requestMic: ()
                     Choice(listOf(1 to "1", 2 to "2", 3 to "3"), want.motionLevel) { set(want.copy(motionLevel = it)) }
                 }
             } else Small(stringResource(R.string.video_not_allowed))
+            Sensitivity(settings, client)
+            if (baby.sounds.isNotEmpty()) HeardList(baby)
             Sounds(baby, connected, client)
         }
     }
+}
+
+@Composable
+private fun QuietTime(baby: BabyState) {
+    if (baby.quietSince == 0L) return
+    val now by produceState(System.currentTimeMillis()) { while (true) { delay(5000); value = System.currentTimeMillis() } }
+    val minutes = ((now - baby.quietSince) / 60_000).coerceAtLeast(0).toInt()
+    Text(when {
+        baby.noisy || minutes == 0 -> stringResource(R.string.not_quiet)
+        minutes < 60 -> stringResource(R.string.quiet_minutes, minutes)
+        else -> stringResource(R.string.quiet_hours, minutes / 60, minutes % 60)
+    }, style = MaterialTheme.typography.titleMedium)
+    val last = baby.sounds.lastOrNull()
+    if (baby.lastNoise > 0 || last != null) Small(stringResource(R.string.last_noise, clock(maxOf(baby.lastNoise, last?.to ?: 0))) +
+        if (last != null && last.to >= baby.lastNoise - 3000) " · " + soundText(last.kind) + (if (last.filtered) " " + stringResource(R.string.filtered) else "") else "")
+}
+
+@Composable
+fun clock(time: Long): String = DateFormat.getTimeFormat(LocalContext.current).format(Date(time))
+
+@Composable
+private fun HeardList(baby: BabyState) {
+    Text(stringResource(R.string.heard))
+    baby.sounds.asReversed().forEach {
+        Small((if (clock(it.from) == clock(it.to)) clock(it.from) else clock(it.from) + " – " + clock(it.to)) + "  " + soundText(it.kind) +
+            if (it.filtered) " " + stringResource(R.string.filtered) else "")
+    }
+}
+
+@Composable
+fun soundText(id: String): String = stringResource(when (SoundKind.of(id)) {
+    SoundKind.CRY -> R.string.kind_cry
+    SoundKind.VOICE -> R.string.kind_voice
+    SoundKind.COUGH -> R.string.kind_cough
+    SoundKind.DOG -> R.string.kind_dog
+    SoundKind.CAT -> R.string.kind_cat
+    SoundKind.BIRD -> R.string.kind_bird
+    SoundKind.TRAFFIC -> R.string.kind_traffic
+    SoundKind.SIREN -> R.string.kind_siren
+    SoundKind.WEATHER -> R.string.kind_weather
+    SoundKind.HOUSEHOLD -> R.string.kind_household
+    SoundKind.BELL -> R.string.kind_bell
+    SoundKind.MUSIC -> R.string.kind_music
+    SoundKind.DOOR -> R.string.kind_door
+    SoundKind.BANG -> R.string.kind_bang
+    SoundKind.SMOKE_ALARM -> R.string.kind_smoke
+    SoundKind.UNKNOWN, null -> R.string.kind_unknown
+})
+
+/** The mark in the level bar shows the same limit. */
+@Composable
+fun Sensitivity(settings: Settings, client: Client) {
+    val sensitivity = stringResource(R.string.sensitivity)
+    Slide({ "$sensitivity: $it" }, settings.sensitivity, 0..100, 5) { client.send(Command.Save(settings.copy(sensitivity = it))) }
+    Toggle(stringResource(R.string.filter), settings.filterOthers, stringResource(R.string.filter_text)) { client.send(Command.Save(settings.copy(filterOthers = it))) }
 }
 
 @Composable

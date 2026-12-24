@@ -24,6 +24,8 @@ data class Settings(
     val playback: Playback = Playback.CONTINUOUS,
     val sensitivity: Int = 50,
     val gainPercent: Int = 100,
+    /** Noise that is certainly not the baby neither switches on the sound nor rings. */
+    val filterOthers: Boolean = false,
     val noiseAlert: Boolean = false,
     val warnSeconds: Int = 10,
     val alarmSeconds: Int = 30,
@@ -48,6 +50,10 @@ enum class Route { NONE, LOCAL, DIRECT, RELAY }
 @Serializable
 data class PairInfo(val id: String, val name: String, val role: Role, val server: String, val hasRelayKey: Boolean, val want: Want)
 
+/** One noise in the child's room. [kind]: SoundKind.id. Times are wall clock. */
+@Serializable
+data class Heard(val from: Long, val to: Long, val kind: String, val filtered: Boolean)
+
 /** What the parent phone knows about one baby phone. */
 @Serializable
 data class BabyState(
@@ -58,6 +64,10 @@ data class BabyState(
     val route: Route = Route.NONE,
     val level: Float = -96f,
     val noisy: Boolean = false,
+    /** Since when the baby was not heard, and when there was any noise at all. Wall clock, 0: unknown. */
+    val quietSince: Long = 0,
+    val lastNoise: Long = 0,
+    val sounds: List<Heard> = emptyList(),
     val battery: Int? = null,
     val charging: Boolean? = null,
     val micOk: Boolean = true,
@@ -126,7 +136,7 @@ sealed interface Command {
 }
 
 @Serializable
-enum class LogKind { STARTED, STOPPED, CONNECTED, LOST, RESTORED, NOISE, MOTION, MIC_FAILED, BABY_BATTERY, PARENT_BATTERY, UNPLUGGED, HOT, WATCHDOG, LISTENING, LEFT, WATCHING, VIDEO_OFF, TALK, PAIRED }
+enum class LogKind { STARTED, STOPPED, CONNECTED, LOST, RESTORED, NOISE, MOTION, MIC_FAILED, BABY_BATTERY, PARENT_BATTERY, UNPLUGGED, HOT, WATCHDOG, LISTENING, LEFT, WATCHING, VIDEO_OFF, TALK, PAIRED, SOUND }
 
 @Serializable
 data class LogEntry(val time: Long, val kind: LogKind, val who: String = "", val detail: String = "")

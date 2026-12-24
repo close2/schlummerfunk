@@ -35,6 +35,7 @@ import monster.hexe.schlummerfunk.monitor.MonitorService
 import monster.hexe.schlummerfunk.monitor.Networks
 import monster.hexe.schlummerfunk.monitor.Pairing
 import monster.hexe.schlummerfunk.monitor.ParentMonitor
+import monster.hexe.schlummerfunk.monitor.SoundRecognizer
 import monster.hexe.schlummerfunk.monitor.Store
 import monster.hexe.schlummerfunk.monitor.StoredPair
 import monster.hexe.schlummerfunk.protocol.AlarmReason
@@ -181,6 +182,7 @@ class EndToEndTest {
         eventually("route") { seen().route == Route.LOCAL }
         eventually("listener is shown on the baby phone") { baby.state().listeners.singleOrNull()?.name == "Parent" }
         eventually("battery is reported") { seen().battery != null }
+        assertTrue("quiet time runs", seen().quietSince > 0)
 
         eventually("video allowed") { seen().videoAllowed }
         parent.on { (parent.monitor as ParentMonitor).setWant("p", Want(video = true, boost = true)) }
@@ -243,6 +245,20 @@ class EndToEndTest {
         assertFalse("becomes quiet by itself", parent.state().ringing)
         baby.start(babyPair)
         eventually("works again after a new start") { parent.state().problems.isEmpty() && seen().health == LinkHealth.OK }
+    }
+
+    @Test fun soundRecognition() {
+        val recognizer = SoundRecognizer(context)
+        val tone = ByteArray(16000 * 2 * 2) { i -> val s = i / 2; if (i % 2 == 0) 0 else if (s % 16 < 8) 0x20 else 0xE0.toByte() }
+        recognizer.window.onSamples(tone, 16000, 1)
+        assertFalse(recognizer.working)
+        val start = SystemClock.elapsedRealtime()
+        recognizer.listen()
+        eventually("the model runs", 20) { recognizer.verdict() != null }
+        assertTrue("no failure", recognizer.working)
+        assertFalse("a tone is not certainly something else than the baby", recognizer.verdict()!!.other)
+        android.util.Log.i("schlummerfunk", "TEST recognised as ${recognizer.verdict()} after ${SystemClock.elapsedRealtime() - start} ms")
+        recognizer.close()
     }
 
     /** Needs root, which emulator images without Play Store offer. */

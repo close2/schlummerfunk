@@ -114,7 +114,7 @@
     <string name="playback_continuous">Immer</string>
     <string name="playback_noise">Nur bei Geräuschen</string>
     <string name="playback_alerts">Nur Meldungen</string>
-    <string name="sensitivity">Empfindlichkeit für Geräusche</string>
+    <string name="sensitivity">Empfindlichkeit des Mikrofons</string>
     <string name="gain">Verstärkung %1$d %%</string>
     <string name="noise_alert">Bei Geräuschen klingeln</string>
     <string name="set_alarms">Alarme</string>
@@ -204,4 +204,28 @@
     <string name="bad_dnd">„Bitte nicht stören“ blockiert Alarme</string>
     <string name="bad_volume">Die Wecker-Lautstärke des Handys ist niedrig</string>
     <string name="bad_charging">Dieses Handy lädt nicht</string>
+    <string name="filter">Geräusche ignorieren, die nicht vom Baby sind</string>
+    <string name="filter_text">Nur Hunde, Verkehr und Wetter, und nur wenn die App sehr sicher ist. In der Liste stehen sie trotzdem. Gilt für „Nur bei Geräuschen“ und das Klingeln.</string>
+    <string name="quiet_minutes">Ruhig seit %1$d min</string>
+    <string name="quiet_hours">Ruhig seit %1$d h %2$d min</string>
+    <string name="not_quiet">Noch nicht lange ruhig</string>
+    <string name="last_noise">Letztes Geräusch %1$s</string>
+    <string name="heard">Gehört</string>
+    <string name="filtered">(ignoriert)</string>
+    <string name="kind_cry">Weinen</string>
+    <string name="kind_voice">Stimme</string>
+    <string name="kind_cough">Husten</string>
+    <string name="kind_dog">Hund</string>
+    <string name="kind_cat">Katze</string>
+    <string name="kind_bird">Vogel</string>
+    <string name="kind_traffic">Verkehr</string>
+    <string name="kind_siren">Sirene</string>
+    <string name="kind_weather">Wetter</string>
+    <string name="kind_household">Haushalt</string>
+    <string name="kind_bell">Klingel oder Telefon</string>
+    <string name="kind_music">Musik</string>
+    <string name="kind_door">Tür</string>
+    <string name="kind_bang">Knall</string>
+    <string name="kind_smoke">Rauchmelder?</string>
+    <string name="kind_unknown">Geräusch</string>
 </resources>

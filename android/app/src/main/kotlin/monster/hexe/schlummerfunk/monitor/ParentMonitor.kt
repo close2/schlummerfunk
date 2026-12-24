@@ -8,6 +8,7 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import monster.hexe.schlummerfunk.common.BabyState
+import monster.hexe.schlummerfunk.common.Heard
 import monster.hexe.schlummerfunk.common.LogKind
 import monster.hexe.schlummerfunk.common.Playback
 import monster.hexe.schlummerfunk.common.Ringing
@@ -24,6 +25,7 @@ import monster.hexe.schlummerfunk.protocol.LinkHealth
 import monster.hexe.schlummerfunk.protocol.LinkWatch
 import monster.hexe.schlummerfunk.protocol.Live
 import monster.hexe.schlummerfunk.protocol.MicMeter
+import monster.hexe.schlummerfunk.protocol.NoiseFilter
 import monster.hexe.schlummerfunk.protocol.NoiseGate
 import monster.hexe.schlummerfunk.protocol.PROTOCOL_MIN_VERSION
 import monster.hexe.schlummerfunk.protocol.PROTOCOL_VERSION
@@ -32,6 +34,8 @@ import monster.hexe.schlummerfunk.protocol.Role
 import monster.hexe.schlummerfunk.protocol.Signal
 import monster.hexe.schlummerfunk.protocol.SignalSequence
 import monster.hexe.schlummerfunk.protocol.Signaling
+import monster.hexe.schlummerfunk.protocol.SoundKind
+import monster.hexe.schlummerfunk.protocol.Verdict
 import monster.hexe.schlummerfunk.protocol.Want
 import org.webrtc.AudioSource
 import org.webrtc.AudioTrack
@@ -184,12 +188,24 @@ class ParentMonitor(
         ringing = ringing.isNotEmpty(),
     )
 
+    private companion object {
+        /** Barking for ten minutes is one entry, not a hundred. */
+        const val SAME_NOISE_MS = 120_000L
+        const val LONG_GAP_MS = 5 * 60_000L
+    }
+
     private inner class Baby(val id: String) : ParentLink.Actions, Session.Listener {
         val link = ParentLink(this)
         var session: Session? = null
         private var watch = LinkWatch(SystemClock.elapsedRealtime())
         private val battery = BatteryWatch()
         private val gate = NoiseGate()
+        private val filter = NoiseFilter()
+        private var quietSince = if (resumed) pair?.quietSince ?: 0 else 0L
+        private var quietStored = 0L
+        private var lastNoise = 0L
+        private var loudAt = -10_000L
+        private val sounds = ArrayDeque<Heard>()
         private val helloSequence = SignalSequence()
 
         private var lastBeat = 0L
@@ -286,8 +302,11 @@ class ParentMonitor(
             health = watch.health(now, settings.warnSeconds * 1000L, settings.alarmSeconds * 1000L)
             if (health != old) {
                 Diag.log("connection $old -> $health, ${(now - watchedUntil) / 1000} s, link ${link.state}, route $route")
+                if (health == LinkHealth.LOST) lostAt = now
                 if (health == LinkHealth.LOST) log.add(LogKind.LOST, name)
                 if (health == LinkHealth.OK) {
+                    // Nobody knows what happened during a long interruption.
+                    if (quietSince == 0L || now - lostAt > LONG_GAP_MS && old == LinkHealth.LOST) awake()
                     log.add(if (old == LinkHealth.LOST || (everConnected && old == LinkHealth.WAITING)) LogKind.RESTORED else LogKind.CONNECTED, name,
                         route.name)
                     everConnected = true
@@ -302,6 +321,7 @@ class ParentMonitor(
         }
 
         private var watchedUntil = 0L
+        private var lostAt = 0L
 
         fun readStats() {
             val s = session ?: return
@@ -330,7 +350,17 @@ class ParentMonitor(
                 Live.LEVEL -> {
                     level = message.db ?: return
                     val open = gate.open
-                    if (gate.onLevel(now, level, NoiseGate.threshold(settings.sensitivity))) {
+                    val threshold = NoiseGate.threshold(settings.sensitivity)
+                    val loud = level >= threshold
+                    val verdict = message.snd?.let { Verdict(SoundKind.of(it) ?: SoundKind.UNKNOWN, message.oth == true) }
+                    val counts = if (settings.filterOthers) filter.counts(now, loud, verdict) else loud
+                    if (loud) loudAt = now
+                    // A bark is over before it is recognised.
+                    if (verdict != null && now - loudAt < 1500) heard(verdict.kind, settings.filterOthers && verdict.other && !(loud && counts))
+                    if (counts) lastNoise = System.currentTimeMillis()
+                    val alert = gate.onLevel(now, if (counts) maxOf(level, threshold) else -96f, threshold)
+                    if (counts && gate.alerted) awake()
+                    if (alert) {
                         log.add(LogKind.NOISE, name)
                         if (settings.noiseAlert || settings.playback == Playback.ALERTS) raise(id, AlarmReason.NOISE, 30_000)
                     }
@@ -359,6 +389,28 @@ class ParentMonitor(
                     if (alarms.set(id, AlarmReason.BABY_HOT, message.hot == true)) log.add(LogKind.HOT, name)
                 }
             }
+        }
+
+        /** Remembers what was heard, so that the parents can see in the morning what may have woken the baby. */
+        private fun heard(kind: SoundKind, filtered: Boolean) {
+            val now = System.currentTimeMillis()
+            val i = sounds.indexOfLast { it.kind == kind.id && it.filtered == filtered && now - it.to < SAME_NOISE_MS }
+            if (i >= 0) {
+                val same = sounds.removeAt(i)
+                sounds.addLast(same.copy(to = now))
+                return
+            }
+            sounds.addLast(Heard(now, now, kind.id, filtered))
+            if (sounds.size > 12) sounds.removeFirst()
+            if (kind != SoundKind.UNKNOWN) log.add(LogKind.SOUND, name, kind.id + if (filtered) " filtered" else "")
+        }
+
+        /** The baby makes more than a single sound: the quiet time starts again. */
+        private fun awake() {
+            quietSince = System.currentTimeMillis()
+            if (quietSince - quietStored < 60_000) return
+            quietStored = quietSince
+            store.update { d -> d.copy(pairs = d.pairs.map { if (it.id == id) it.copy(quietSince = quietSince) else it }) }
         }
 
         override fun onCtl(session: Session, message: Ctl) {
@@ -478,7 +530,7 @@ class ParentMonitor(
         fun state(): BabyState {
             val now = SystemClock.elapsedRealtime()
             return BabyState(id, name, health, if (watchedUntil > 0) ((now - watchedUntil) / 1000).toInt() else 0, route,
-                if (talkTrack != null) voiceLevel else level, talkTrack == null && gate.open,
+                if (talkTrack != null) voiceLevel else level, talkTrack == null && gate.open, quietSince, lastNoise, sounds.toList(),
                 latest.bat, latest.chg, micOk, stopped, outdated, videoAllowed, latest.video == true, videoWidth, videoHeight,
                 latest.sound == true, hasFile, talkTrack != null)
         }

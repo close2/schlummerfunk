@@ -52,8 +52,7 @@ fun SettingsScreen(state: UiState, client: Client) {
         Section(stringResource(R.string.playback)) {
             Choice(listOf(Playback.CONTINUOUS to stringResource(R.string.playback_continuous), Playback.NOISE to stringResource(R.string.playback_noise),
                 Playback.ALERTS to stringResource(R.string.playback_alerts)), s.playback) { save(s.copy(playback = it)) }
-            val sensitivity = stringResource(R.string.sensitivity)
-            Slide({ "$sensitivity: $it" }, s.sensitivity, 0..100, 5) { save(s.copy(sensitivity = it)) }
+            Sensitivity(s, client)
             Slide({ stringResource(R.string.gain, it) }, s.gainPercent, 50..800, 50) { save(s.copy(gainPercent = it)) }
             Toggle(stringResource(R.string.noise_alert), s.noiseAlert || s.playback == Playback.ALERTS, enabled = s.playback != Playback.ALERTS) { save(s.copy(noiseAlert = it)) }
         }
@@ -125,6 +124,7 @@ fun logText(kind: LogKind): Int = when (kind) {
     LogKind.VIDEO_OFF -> R.string.log_video_off
     LogKind.TALK -> R.string.log_talk
     LogKind.PAIRED -> R.string.log_paired
+    LogKind.SOUND -> R.string.heard
 }
 
 @Composable
@@ -136,7 +136,9 @@ fun LogScreen(client: Client) {
         if (entries.isEmpty()) Text(stringResource(R.string.log_empty))
         entries.forEach { e ->
             val bad = e.kind in setOf(LogKind.LOST, LogKind.MIC_FAILED, LogKind.WATCHDOG, LogKind.HOT)
-            Text(stringResource(logText(e.kind)) + if (e.who.isEmpty()) "" else " · ${e.who}", color = if (bad) Bad else androidx.compose.ui.graphics.Color.Unspecified)
+            val what = if (e.kind != LogKind.SOUND) stringResource(logText(e.kind)) else
+                soundText(e.detail.substringBefore(' ')) + if (e.detail.endsWith("filtered")) " " + stringResource(R.string.filtered) else ""
+            Text(what + if (e.who.isEmpty()) "" else " · ${e.who}", color = if (bad) Bad else androidx.compose.ui.graphics.Color.Unspecified)
             Small(format.format(Date(e.time)))
         }
     }

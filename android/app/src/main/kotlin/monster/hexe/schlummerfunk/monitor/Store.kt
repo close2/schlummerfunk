@@ -35,6 +35,8 @@ data class StoredPair(
     val relayKey: String = "",
     val lan: List<String> = emptyList(),
     val want: Want = Want(),
+    /** Survives a restart of the app during the night. */
+    val quietSince: Long = 0,
 )
 
 @Serializable

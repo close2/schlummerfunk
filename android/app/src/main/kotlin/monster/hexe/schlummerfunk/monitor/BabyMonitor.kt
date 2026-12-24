@@ -70,6 +70,9 @@ class BabyMonitor(
     }
 
     private val mic = MicMeter { SystemClock.elapsedRealtime() }
+    private val recognizer = SoundRecognizer(context)
+    private var levels = 0
+    private var lastAudible = 0L
     private val sound = SoundPlayer(context)
     private val talkVolume = TalkVolume(context)
     /** What this phone plays: the voice of the parents. */
@@ -109,7 +112,10 @@ class BabyMonitor(
     }
 
     private fun build() {
-        val r = Rtc(context, Role.BABY, onPlayed = { pcm, rate, channels -> played.onSamples(pcm, rate, channels) }) { pcm, rate, channels -> mic.onSamples(pcm, rate, channels) }
+        val r = Rtc(context, Role.BABY, onPlayed = { pcm, rate, channels -> played.onSamples(pcm, rate, channels) }) { pcm, rate, channels ->
+            mic.onSamples(pcm, rate, channels)
+            recognizer.window.onSamples(pcm, rate, channels)
+        }
         rtc = r
         audioSource = r.factory.createAudioSource(Rtc.babyAudioConstraints())
         audioTrack = r.factory.createAudioTrack("sound", audioSource)
@@ -128,6 +134,7 @@ class BabyMonitor(
         tearDown()
         talkVolume.off()
         sound.stop()
+        recognizer.close()
         val m = mapper
         router.execute { m?.closeAll() }
         router.shutdown()
@@ -233,7 +240,16 @@ class BabyMonitor(
         level = mic.takeLevel()
         playedLevel = played.takeLevel()
         loudest = maxOf(loudest, playedLevel)
-        val message = Live(Live.LEVEL, db = level)
+        val now = SystemClock.elapsedRealtime()
+        val before = lastAudible
+        if (level > AUDIBLE_DB) lastAudible = now
+        // One more second after the last sound, so that the model hears all of it.
+        if (now - lastAudible < 1200 && sessions.isNotEmpty()) {
+            if (now - before > 2000) recognizer.quiet()
+            if (++levels % 2 == 0) recognizer.listen()
+        }
+        val verdict = recognizer.verdict()
+        val message = Live(Live.LEVEL, db = level, snd = verdict?.kind?.id, oth = true.takeIf { verdict?.other == true })
         sessions.values.forEach { it.session.send(message) }
     }
 
@@ -318,6 +334,11 @@ class BabyMonitor(
         }
         for (i in result.indices) result[i] /= 16
         return result
+    }
+
+    private companion object {
+        /** Below the most sensitive setting of the parent phone nothing needs to be recognised. */
+        const val AUDIBLE_DB = -66f
     }
 
     // Session.Listener

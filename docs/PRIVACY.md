@@ -10,6 +10,7 @@
   So Cloudflare also sees the IP addresses of the phones, when they are connected and which two belong together. It cannot read the content,
   and sound and video do not pass through it. With your own server you decide whether Cloudflare is involved.
 - **GitHub:** at the start the app asks GitHub for the latest version. This tells GitHub your IP address. It can be switched off in the settings.
+- **Sound recognition** runs on the baby phone itself. No sound is sent anywhere for it. The parent phone keeps a list of what was recognised ("dog", "crying") for two weeks.
 - The technical report leaves the phone only if you share it yourself.
 
 You can run [your own server](../DEPLOY.md), or none at all on a local network.

@@ -7,6 +7,7 @@
 | AndroidX, Jetpack Compose | Apache-2.0 |
 | OkHttp, Okio | Apache-2.0 |
 | ZXing, zxing-android-embedded | Apache-2.0 |
+| [LiteRT](https://github.com/google-ai-edge/LiteRT) and the [YAMNet](https://github.com/tensorflow/models/tree/master/research/audioset/yamnet) sound model | Apache-2.0 |
 | [pion/turn](https://github.com/pion/turn) and other pion modules | MIT |
 | [coder/websocket](https://github.com/coder/websocket) | ISC |
 | golang.org/x modules, Go | BSD-3-Clause |

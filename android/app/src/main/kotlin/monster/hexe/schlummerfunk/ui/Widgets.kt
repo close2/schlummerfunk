@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
@@ -82,11 +83,14 @@ fun <T> Choice(options: List<Pair<T, String>>, selected: T, choose: (T) -> Unit)
 }
 
 @Composable
-fun LevelBar(db: Float, noisy: Boolean) {
+fun LevelBar(db: Float, noisy: Boolean, threshold: Float? = null) {
     // -70 dBFS is a quiet room, -10 is screaming next to the phone.
-    val part = ((db + 70) / 60).coerceIn(0f, 1f)
+    fun part(db: Float) = ((db + 70) / 60).coerceIn(0f, 1f)
+    val part = part(db)
     Box(Modifier.fillMaxWidth().height(14.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant)) {
         Box(Modifier.fillMaxWidth(part).height(14.dp).clip(CircleShape).background(if (noisy) Warn else Good))
+        // From here on it counts as noise.
+        threshold?.let { Box(Modifier.fillMaxWidth(part(it)).height(14.dp), Alignment.CenterEnd) { Box(Modifier.width(3.dp).height(14.dp).background(MaterialTheme.colorScheme.onSurface)) } }
     }
 }
 

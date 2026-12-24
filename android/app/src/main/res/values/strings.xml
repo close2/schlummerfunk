@@ -115,7 +115,7 @@
     <string name="playback_continuous">Always</string>
     <string name="playback_noise">Only when noisy</string>
     <string name="playback_alerts">Alerts only</string>
-    <string name="sensitivity">Sensitivity for noise</string>
+    <string name="sensitivity">Microphone sensitivity</string>
     <string name="gain">Amplification %1$d %%</string>
     <string name="noise_alert">Ring when it gets loud</string>
     <string name="set_alarms">Alarms</string>
@@ -205,4 +205,28 @@
     <string name="bad_dnd">“Do not disturb” blocks alarms</string>
     <string name="bad_volume">The alarm volume of the phone is low</string>
     <string name="bad_charging">This phone is not charging</string>
+    <string name="filter">Ignore noise that is not the baby</string>
+    <string name="filter_text">Only dogs, traffic and weather, and only if the app is very sure. They still appear in the list. Applies to “Only when noisy” and to ringing.</string>
+    <string name="quiet_minutes">Quiet for %1$d min</string>
+    <string name="quiet_hours">Quiet for %1$d h %2$d min</string>
+    <string name="not_quiet">Not quiet for long yet</string>
+    <string name="last_noise">Last noise %1$s</string>
+    <string name="heard">Heard</string>
+    <string name="filtered">(ignored)</string>
+    <string name="kind_cry">Crying</string>
+    <string name="kind_voice">Voice</string>
+    <string name="kind_cough">Cough</string>
+    <string name="kind_dog">Dog</string>
+    <string name="kind_cat">Cat</string>
+    <string name="kind_bird">Bird</string>
+    <string name="kind_traffic">Traffic</string>
+    <string name="kind_siren">Siren</string>
+    <string name="kind_weather">Weather</string>
+    <string name="kind_household">Household</string>
+    <string name="kind_bell">Bell or phone</string>
+    <string name="kind_music">Music</string>
+    <string name="kind_door">Door</string>
+    <string name="kind_bang">Bang</string>
+    <string name="kind_smoke">Smoke alarm?</string>
+    <string name="kind_unknown">Noise</string>
 </resources>

@@ -66,6 +66,10 @@ data class Live(
     val video: Boolean? = null,
     val sound: Boolean? = null,
     val db: Float? = null,
+    /** Of a level: [SoundKind.id] of the sound, missing while it is not recognised yet. */
+    val snd: String? = null,
+    /** Of a level: this is certainly not the baby. */
+    val oth: Boolean? = null,
 ) {
     companion object {
         const val HEARTBEAT = "hb"
