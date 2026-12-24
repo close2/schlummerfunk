@@ -1,7 +1,10 @@
 package monster.hexe.schlummerfunk.protocol
 
 import java.net.URI
+import java.security.MessageDigest
 import java.util.Base64
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.PBEKeySpec
 import kotlinx.serialization.Serializable
 
 /** Content of the QR code. */
@@ -14,6 +17,8 @@ data class Invite(
     val server: String = "",
     val relayKey: String? = null,
     val lan: List<String> = emptyList(),
+    /** [fingerprint] of the baby phone's public key, so that nobody else can answer in its place. */
+    val pk: String = "",
 ) {
     val secret: ByteArray get() = Base64.getUrlDecoder().decode(s)
 
@@ -44,6 +49,19 @@ fun isServerUrl(url: String): Boolean {
     val uri = try { URI(url) } catch (_: Exception) { return false }
     if (uri.host.isNullOrEmpty() || uri.userInfo != null) return false
     return uri.scheme == "wss" || (uri.scheme == "ws" && (uri.host == "127.0.0.1" || uri.host == "localhost"))
+}
+
+fun fingerprint(publicKey: String): String = MessageDigest.getInstance("SHA-256").digest(publicKey.toByteArray()).toBase64Url()
+
+/**
+ * Six digits that both phones show. They differ if somebody with a photo of the code has put themselves in between.
+ * Slow on purpose: nobody can try enough keys to hit the same digits while the parents are waiting.
+ */
+fun comparisonCode(secret: ByteArray, babyFingerprint: String, parentPublicKey: String): String {
+    val spec = PBEKeySpec((babyFingerprint + parentPublicKey).toCharArray(), secret, 20_000, 32)
+    val b = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+    val n = b.fold(0L) { a, x -> (a shl 8) or (x.toLong() and 0xff) } % 1_000_000
+    return "%03d %03d".format(java.util.Locale.ROOT, n / 1000, n % 1000)
 }
 
 /** One side of the key exchange. Both sides end up with the same [pairKey]. */

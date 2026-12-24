@@ -3,11 +3,14 @@ package monster.hexe.schlummerfunk.protocol
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.onTimeout
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -92,6 +95,7 @@ class ServerClient(
     }
 
     /** Returns true if the server was reached. */
+    @OptIn(ExperimentalCoroutinesApi::class)
     private suspend fun session(): Boolean {
         val request = try {
             // OkHttp wants http(s) for requests built from HttpUrl but accepts ws(s) strings.
@@ -101,10 +105,10 @@ class ServerClient(
             return false
         }
         val closed = CompletableDeferred<Unit>()
-        val frames = Channel<Frame>(Channel.UNLIMITED)
+        val frames = Channel<Frame>(1000) // more than that comes only from a hostile server
         val ws = http.newWebSocket(request, object : WebSocketListener() {
             override fun onMessage(webSocket: WebSocket, text: String) {
-                Frame.decode(text)?.let { frames.trySend(it) }
+                if (text.length <= 256 * 1024) Frame.decode(text)?.let { frames.trySend(it) }
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -122,10 +126,13 @@ class ServerClient(
         var reached = false
         try {
             var lastPing = 0L
-            var lastIce = 0L
+            var nextIce = 0L
             var lastHeard = now()
             while (true) {
-                val next = withTimeoutOrNull(1000) { frames.receiveCatching() }
+                val next = select {
+                    frames.onReceiveCatching { it }
+                    onTimeout(1000) { null }
+                }
                 if (socket !== ws || next?.isClosed == true) return reached
                 val time = now()
                 next?.getOrNull()?.let {
@@ -135,7 +142,11 @@ class ServerClient(
                         connected = true
                         topics.forEach { (topic, role) -> send(Frame("join", topic = topic, role = role.wire)) }
                         listener.onServerState(this, true)
-                    } else handle(it)
+                    } else {
+                        // The relay credentials expire after a day. If the server was busy, ask earlier.
+                        if (it.t == "ice") nextIce = time + if (relayKey != null && it.relay != true) ICE_RETRY else ICE_REFRESH
+                        handle(it)
+                    }
                 }
                 if (time - lastHeard > SILENCE_LIMIT) return reached
                 if (!connected) continue
@@ -143,9 +154,8 @@ class ServerClient(
                     lastPing = time
                     send(Frame("ping"))
                 }
-                // The relay credentials expire after a day.
-                if (lastIce == 0L || time - lastIce >= ICE_REFRESH) {
-                    lastIce = time
+                if (time >= nextIce) {
+                    nextIce = time + ICE_RETRY
                     send(Frame("ice", relayKey = relayKey))
                 }
             }
@@ -170,6 +180,7 @@ class ServerClient(
         const val PING_PAUSE = 25_000L
         const val SILENCE_LIMIT = 40_000L
         const val ICE_REFRESH = 6 * 3600_000L
+        const val ICE_RETRY = 10 * 60_000L
 
         private val http by lazy {
             OkHttpClient.Builder()

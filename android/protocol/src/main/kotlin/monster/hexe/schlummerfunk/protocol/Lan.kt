@@ -47,12 +47,12 @@ internal class LineSocket(private val socket: Socket) {
         if (!queue.offer(frame.encode())) close()
     }
 
-    /** Null at the end of the connection. */
-    fun read(): Frame? {
+    /** Null at the end of the connection, or if the line is not complete at [deadline] (nanoTime). */
+    fun read(deadline: Long? = null): Frame? {
         val line = StringBuilder()
         while (true) {
             val c = input.read()
-            if (c < 0 || line.length > MAX_LINE) return null
+            if (c < 0 || line.length > MAX_LINE || (deadline != null && System.nanoTime() - deadline > 0)) return null
             if (c == '\n'.code) break
             line.append(c.toChar())
         }
@@ -122,7 +122,7 @@ class LanServer(
                     if (left <= 0) return
                     line.timeout = left.toInt() + 1
                 }
-                val frame = line.read() ?: return
+                val frame = line.read(deadline.takeIf { !proven }) ?: return
                 when (frame.t) {
                     "join" -> {
                         topic = frame.topic?.takeIf(knowsTopic) ?: return
@@ -171,6 +171,10 @@ class LanClient(
 ) {
     @Volatile private var line: LineSocket? = null
     @Volatile private var stopped = false
+    @Volatile private var askedAt = 0L
+
+    /** For how long messages have not been answered. A dead connection can look alive for minutes. */
+    fun unansweredMs(): Long = askedAt.let { if (it == 0L) 0 else (System.nanoTime() - it) / 1_000_000 }
 
     fun start() {
         thread(isDaemon = true, name = "lan-client") {
@@ -182,7 +186,10 @@ class LanClient(
                 onConnected(this)
                 while (true) {
                     val frame = l.read() ?: break
-                    if (frame.t == "msg" && frame.topic == topic) onMessage(this, frame.data ?: continue)
+                    if (frame.t == "msg" && frame.topic == topic) {
+                        askedAt = 0
+                        onMessage(this, frame.data ?: continue)
+                    }
                 }
             } catch (_: IOException) {
             } finally {
@@ -192,7 +199,11 @@ class LanClient(
         }
     }
 
-    fun send(data: String) = line?.send(Frame("msg", topic = topic, data = data)) ?: Unit
+    fun send(data: String) {
+        val l = line ?: return
+        if (askedAt == 0L) askedAt = System.nanoTime()
+        l.send(Frame("msg", topic = topic, data = data))
+    }
 
     fun close() {
         stopped = true

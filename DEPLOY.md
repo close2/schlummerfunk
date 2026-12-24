@@ -44,6 +44,7 @@ It needs Go 1.26 or newer to build, and only a Linux kernel to run (no libc, no 
 ## Requirements
 
 - **CPU and memory:** idle use is about 10 MB of RAM. 128 MB and a fraction of one core are plenty for private use.
+  Up to 1 MB may be buffered per slow connection: for a public server allow 512 MB, or lower `SF_MAX_CONNECTIONS_PER_IP`.
 - **Disk:** only the binary (about 8 MB).
 - **User:** an unprivileged user. No capabilities are needed, all default ports are above 1024.
 - **File system:** may be read-only.
@@ -83,6 +84,9 @@ Replace the host name if you do not use the default `schlummerfunk.hexe.monster`
   a connection stays open all night.
 - Appends the client address to `X-Forwarded-For`. List the proxy's address in `SF_TRUSTED_PROXIES`,
   otherwise all phones share one connection limit.
+- **Behind Cloudflare** (or another CDN) also list all [address ranges of Cloudflare](https://www.cloudflare.com/ips/) in
+  `SF_TRUSTED_PROXIES`, unless you use a tunnel. Otherwise all phones behind one Cloudflare node share one limit.
+  UDP does not pass through Cloudflare: set `SF_STUN_HOST`, or use a second DNS name without the proxy.
 - Please do not log client addresses for this host longer than necessary.
 
 Example (Caddy): `schlummerfunk.hexe.monster { reverse_proxy 10.0.0.5:8080 }`
@@ -109,6 +113,7 @@ Environment variables only. Every one has a default; an invalid value stops the 
 | Variable | Default | Meaning |
 |---|---|---|
 | `SF_PUBLIC_HOST` | `schlummerfunk.hexe.monster` | name that phones use for STUN and relay |
+| `SF_STUN_HOST` | like `SF_PUBLIC_HOST` | STUN server that phones are told to use. Set it to an external one, such as `stun.cloudflare.com`, if UDP 3478 of this host is not reachable. Works with `SF_STUN_LISTEN=off` |
 | `SF_LISTEN` | `127.0.0.1:8080` | HTTP listener. **Use `0.0.0.0:8080` if the proxy is on another host or in another container** |
 | `SF_TRUSTED_PROXIES` | `127.0.0.0/8,::1/128` | networks (CIDR) whose `X-Forwarded-For` is believed |
 | `SF_METRICS_LISTEN` | off | e.g. `127.0.0.1:9090`, serves Prometheus `/metrics`. Do not expose it |
@@ -121,7 +126,7 @@ Relay, off unless at least one key is set:
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `SF_RELAY_KEYS` | none | access keys, separated by commas, at least 16 characters each. **Secret** |
+| `SF_RELAY_KEYS` | none | access keys, separated by commas, at least 16 characters each. Use random ones, e.g. from `openssl rand -hex 16`. **Secret** |
 | `SF_RELAY_KEYS_FILE` | none | the same from a file, one key per line. Preferred for secrets |
 | `SF_RELAY_PUBLIC_IP` | none | public IPv4 address, **required** with keys |
 | `SF_RELAY_BIND_IP` | `0.0.0.0` | local address of the relay ports |

@@ -59,7 +59,6 @@
     <string name="pair_searching">Looking for the baby phone…</string>
     <string name="pair_wait">Please confirm on the baby phone</string>
     <string name="pair_confirm">Allow %1$s to listen?</string>
-    <string name="pair_confirm_text">Only accept if this is the phone in front of you.</string>
     <string name="allow">Allow</string>
     <string name="refuse">Refuse</string>
     <string name="pair_done">Paired with %1$s</string>
@@ -77,7 +76,6 @@
     <string name="route_direct">direct</string>
     <string name="route_relay">relayed</string>
     <string name="silent_for">Nothing heard for %1$d s</string>
-    <string name="battery">Battery %1$d %%</string>
     <string name="charging">charging</string>
     <string name="baby_stopped">Monitoring was stopped on the baby phone</string>
     <string name="outdated">Please update the app on both phones</string>
@@ -100,7 +98,6 @@
     <string name="sound_minutes">%1$d min</string>
     <string name="sound_endless">endless</string>
     <string name="play">Play</string>
-    <string name="baby_listeners">Connected phones</string>
     <string name="baby_nobody">Nobody is connected yet</string>
     <string name="watching">watching</string>
     <string name="speaks">speaks</string>
@@ -207,8 +204,6 @@
     <string name="bad_charging">This phone is not charging</string>
     <string name="filter">Ignore noise that is not the baby</string>
     <string name="filter_text">Only dogs, traffic and weather, and only if the app is very sure. They still appear in the list. Applies to “Only when noisy” and to ringing.</string>
-    <string name="quiet_minutes">Quiet for %1$d min</string>
-    <string name="quiet_hours">Quiet for %1$d h %2$d min</string>
     <string name="not_quiet">Not quiet for long yet</string>
     <string name="last_noise">Last noise %1$s</string>
     <string name="heard">Heard</string>
@@ -229,4 +224,24 @@
     <string name="kind_bang">Bang</string>
     <string name="kind_smoke">Smoke alarm?</string>
     <string name="kind_unknown">Noise</string>
+    <string name="alarm_playback">This phone cannot play the sound</string>
+    <string name="alarm_muted">The volume of this phone is at zero</string>
+    <string name="channel_resume_baby">Monitoring interrupted (baby phone)</string>
+    <string name="check_short">Night check</string>
+    <string name="more">More</string>
+    <string name="quiet_for">Quiet for</string>
+    <string name="hours">%1$d h %2$02d</string>
+    <string name="noisy">Noise right now</string>
+    <string name="baby_heard">The sound is being sent</string>
+    <string name="louder">Turn up</string>
+    <string name="output">The sound comes out of “%1$s”</string>
+    <string name="check_media">Volume for the baby’s sound</string>
+    <string name="bad_media">The volume is very low</string>
+    <string name="check_media_text">You would not hear your baby.</string>
+    <string name="check_output">Sound comes out of this phone</string>
+    <string name="bad_output">Headphones or a speaker are connected</string>
+    <string name="check_output_text">The baby can only be heard there.</string>
+    <string name="pair_compare">Both phones must show the same number. If they do not, refuse.</string>
+    <string name="first_baby">Connect this phone with the phone of the parents. That is needed only once.</string>
+    <string name="first_parent">Connect this phone with the phone that stays with the child. That is needed only once.</string>
 </resources>

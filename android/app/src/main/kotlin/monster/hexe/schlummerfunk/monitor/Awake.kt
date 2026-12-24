@@ -11,7 +11,9 @@ import android.net.wifi.WifiManager
 import android.os.BatteryManager
 import android.os.Build
 import android.os.PowerManager
+import android.os.Process
 import android.os.SystemClock
+import kotlin.concurrent.thread
 
 /** Keeps processor and Wi-Fi running while monitoring. */
 class Awake(private val context: Context) {
@@ -36,7 +38,8 @@ class Awake(private val context: Context) {
 
 data class Power(val percent: Int?, val charging: Boolean, val hot: Boolean)
 
-fun readPower(context: Context): Power {
+/** [wasHot]: it must become clearly cooler before it counts as normal again. */
+fun readPower(context: Context, wasHot: Boolean = false): Power {
     val i = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return Power(null, false, false)
     val level = i.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
     val scale = i.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
@@ -45,7 +48,7 @@ fun readPower(context: Context): Power {
     return Power(
         if (level >= 0 && scale > 0) level * 100 / scale else null,
         i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0,
-        temperature >= 450 || thermal >= PowerManager.THERMAL_STATUS_SEVERE,
+        temperature >= (if (wasHot) 420 else 450) || thermal >= PowerManager.THERMAL_STATUS_SEVERE,
     )
 }
 
@@ -63,7 +66,13 @@ class Watchdog(private val context: Context) {
         val now = SystemClock.elapsedRealtime()
         if (lastFed != 0L && now - lastFed < FEED_MS) return
         lastFed = now
-        val at = now + LIMIT_MS
+        fireAt(now + LIMIT_MS)
+    }
+
+    /** Goes off in a moment, to start the app again. */
+    fun soon() = fireAt(SystemClock.elapsedRealtime() + 2_000)
+
+    private fun fireAt(at: Long) {
         val exact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || manager.canScheduleExactAlarms()
         try {
             if (exact) manager.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, at, intent)
@@ -79,8 +88,8 @@ class Watchdog(private val context: Context) {
     }
 
     companion object {
-        const val FEED_MS = 60_000L
-        const val LIMIT_MS = 180_000L
+        const val FEED_MS = 30_000L
+        const val LIMIT_MS = 90_000L
     }
 }
 
@@ -88,7 +97,18 @@ class WatchdogReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         Diag.init(context)
         Diag.log("watchdog fired")
-        MonitorService.resume(context, MonitorService.Cause.WATCHDOG)
+        if (!MonitorService.hangs()) return MonitorService.resume(context, MonitorService.Cause.WATCHDOG)
+        // The process lives, but does not work. Perhaps the phone has only just woken up: look again.
+        val pending = goAsync()
+        thread(name = "watchdog") {
+            Thread.sleep(4000)
+            if (MonitorService.hangs()) {
+                Diag.log("the monitor hangs, starting again")
+                Watchdog(context).soon()
+                Process.killProcess(Process.myPid())
+            }
+            pending.finish()
+        }
     }
 }
 

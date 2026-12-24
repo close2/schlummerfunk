@@ -7,7 +7,7 @@ cd "$(dirname "$0")/.."
 adb install -r -t app/build/outputs/apk/debug/app-debug.apk || exit 1
 adb install -r -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk || exit 1
 adb logcat -c
-timeout 900 adb shell am instrument -w "$app.test/androidx.test.runner.AndroidJUnitRunner" | tee "$out/result.txt"
+timeout 1200 adb shell am instrument -w "$app.test/androidx.test.runner.AndroidJUnitRunner" | tee "$out/result.txt"
 adb logcat -d > "$out/logcat.txt"
 adb pull "/sdcard/Android/data/$app/files/screenshots" "$out/" || true
 adb exec-out run-as "$app" cat files/report/report.txt > "$out/report.txt" || true

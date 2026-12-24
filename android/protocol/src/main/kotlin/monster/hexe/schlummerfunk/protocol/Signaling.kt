@@ -30,6 +30,10 @@ class Signaling(
         var online = false
     }
 
+    private companion object {
+        const val SILENT_MS = 6_000L
+    }
+
     private data class ServerId(val url: String, val relayKey: String?)
 
     private val peers = LinkedHashMap<String, Peer>()
@@ -94,9 +98,16 @@ class Signaling(
         connectLan()
     }
 
-    /** Parent only: tries every known address that has no connection. Call it every few seconds. */
-    fun connectLan() {
+    /**
+     * Parent only: tries every known address that has no connection. Call it every few seconds.
+     * [replaceSilent]: also opens those connections again that do not answer.
+     */
+    fun connectLan(replaceSilent: Boolean = false) {
         if (role != Role.PARENT) return
+        if (replaceSilent) for (peer in peers.values) peer.clients.values.filter { it.unansweredMs() > SILENT_MS }.forEach {
+            peer.clients.remove(it.address, it)
+            it.close()
+        }
         for (peer in peers.values) for (address in discovered + peer.lan) {
             if (address in peer.clients || peer.clients.size >= 8) continue
             val client = LanClient(address, peer.keys.lanTopic, openSocket,

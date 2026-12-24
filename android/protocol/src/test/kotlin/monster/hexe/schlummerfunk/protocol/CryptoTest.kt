@@ -62,6 +62,16 @@ class CryptoTest {
         assertNull(baby.pairKey("%%%"))
     }
 
+    @Test fun comparisonCodeShowsWhoIsInBetween() {
+        val secret = Crypto.randomBytes(32)
+        val baby = PairingExchange(secret); val parent = PairingExchange(secret); val stranger = PairingExchange(secret)
+        val code = comparisonCode(secret, fingerprint(baby.publicKey), parent.publicKey)
+        assertTrue(code, Regex("[0-9]{3} [0-9]{3}").matches(code))
+        assertEquals(code, comparisonCode(secret, fingerprint(baby.publicKey), parent.publicKey))
+        assertNotEquals(code, comparisonCode(secret, fingerprint(baby.publicKey), stranger.publicKey))
+        assertNotEquals(fingerprint(baby.publicKey), fingerprint(stranger.publicKey))
+    }
+
     @Test fun inviteSurvivesTheQrCode() {
         val invite = Invite.create("Bär & Söhne", "wss://schlummerfunk.hexe.monster", "key", listOf("192.0.2.7:47113"), 1000)
         assertEquals(invite, Invite.decode(" " + invite.encode() + "\n"))

@@ -132,13 +132,14 @@ class EndToEndTest {
     private fun tap(text: Int) {
         val label = context.getString(text)
         // A card's title can have the same text as its button; the button comes last.
-        repeat(3) { attempt ->
+        repeat(8) { attempt ->
             val found = device.wait(Until.findObjects(By.text(label)), 10_000)?.lastOrNull()
             assertNotNull("no \"$label\" on the screen", found)
             try {
                 return found!!.click()
             } catch (e: StaleObjectException) { // the screen has just changed
-                if (attempt == 2) throw e
+                if (attempt == 7) throw e
+                Thread.sleep(300)
             }
         }
     }
@@ -223,6 +224,11 @@ class EndToEndTest {
             eventually("old volume") { audio.getStreamVolume(AudioManager.STREAM_MUSIC) == 0 }
         }
 
+        // The volume is at zero now, and the parents must learn about it.
+        eventually("muted") { parent.state().problems.any { it.reason == AlarmReason.MUTED } }
+        audio.setStreamVolume(AudioManager.STREAM_MUSIC, 5, 0)
+        eventually("not muted any more") { parent.state().problems.isEmpty() }
+
         parent.on { (parent.monitor as ParentMonitor).sound("p", true, "pink", 10, 0) }
         eventually("sound plays") { baby.state().soundOn }
 
@@ -245,6 +251,46 @@ class EndToEndTest {
         assertFalse("becomes quiet by itself", parent.state().ringing)
         baby.start(babyPair)
         eventually("works again after a new start") { parent.state().problems.isEmpty() && seen().health == LinkHealth.OK }
+    }
+
+    /** Android's audio service crashes now and then. WebRTC does not survive that by itself. */
+    @Test fun audioServiceDies() {
+        assumeTrue("no root", device.executeShellCommand("su 0 id").contains("uid=0"))
+        val baby = Phone(Role.BABY, "baby")
+        val parent = Phone(Role.PARENT, "parent")
+        val port = baby.on { baby.signaling.listen(0) }
+        val key = Crypto.randomBytes(32).toBase64()
+        baby.start(StoredPair("p", "Parent", Role.BABY, key, ""))
+        parent.start(StoredPair("p", "Baby", Role.PARENT, key, "", lan = listOf("127.0.0.1:$port")))
+        fun seen() = parent.state().babies.single()
+        fun plays() = parent.on { (parent.monitor as ParentMonitor).plays }
+        eventually("connected") { seen().health == LinkHealth.OK && plays() }
+        val before = device.executeShellCommand("pidof audioserver").trim()
+        device.executeShellCommand("su 0 kill -9 $before")
+        eventually("audio service is back") { device.executeShellCommand("pidof audioserver").trim().let { it.isNotEmpty() && it != before } }
+        val start = SystemClock.elapsedRealtime()
+        Thread.sleep(8000)
+        eventually("sound works again", 100) { seen().health == LinkHealth.OK && seen().micOk && plays() && parent.state().problems.none { it.reason.urgent } }
+        Thread.sleep(8000)
+        assertTrue("and stays: ${parent.state()}", seen().micOk && plays())
+        android.util.Log.i("schlummerfunk", "TEST audio works again after ${SystemClock.elapsedRealtime() - start - 8000} ms")
+    }
+
+    /** The system ends the app of the parents at night. It must come back without help. */
+    @Test fun parentProcessIsKilled() {
+        assumeTrue("no root", device.executeShellCommand("su 0 id").contains("uid=0"))
+        device.executeShellCommand("dumpsys deviceidle whitelist +${context.packageName}")
+        startParentWithUserInterface()
+        fun pid() = device.executeShellCommand("pidof ${context.packageName}:monitor").trim()
+        device.pressHome()
+        Thread.sleep(2000)
+        val before = pid()
+        assertTrue(before.isNotEmpty())
+        device.executeShellCommand("su 0 kill -9 $before")
+        val start = SystemClock.elapsedRealtime()
+        eventually("another process", 100) { pid().let { it.isNotEmpty() && it != before } }
+        eventually("monitoring goes on", 100) { client.state.value.run { running && babies.singleOrNull()?.health == LinkHealth.OK } }
+        android.util.Log.i("schlummerfunk", "TEST killed app is back after ${SystemClock.elapsedRealtime() - start} ms")
     }
 
     @Test fun soundRecognition() {
@@ -319,13 +365,15 @@ class EndToEndTest {
         assertTrue("addresses in the code: ${invite.lan}", invite.lan.isNotEmpty() && LanAddress.own().isNotEmpty())
         parent.on { parent.pairing = Pairing.asParent(parent.signaling, parent.store.data.settings, invite) { pair = it } }
         eventually("question on the baby phone") { client.state.value.pairing?.phase == PairingPhase.CONFIRM }
+        val digits = client.state.value.pairing!!.compare
+        assertTrue("digits: $digits", digits.length == 7 && digits == parent.on { parent.pairing!!.state.compare })
         screenshot("3-confirm")
         tap(R.string.allow)
         eventually("both paired") { pair != null && client.state.value.pairs.size == 1 }
         assertEquals("both know the same pair", pair!!.id, client.state.value.pairs.single().id)
         tap(R.string.ok)
         screenshot("4-home")
-        tap(R.string.check)
+        tap(R.string.check_short)
         screenshot("4a-check")
         device.pressBack()
         tap(R.string.settings)
@@ -343,7 +391,7 @@ class EndToEndTest {
         assertEquals("continues in the background", LinkHealth.OK, parent.state().babies.single().health)
     }
 
-    @Test fun parentPhoneWithUserInterface() {
+    private fun startParentWithUserInterface(): Phone {
         MonitorService.cameraReady = true // for the other phone
         val baby = Phone(Role.BABY, "baby")
         val port = baby.on { baby.signaling.listen(0) }
@@ -360,7 +408,18 @@ class EndToEndTest {
         baby.start(pair!!)
         tap(R.string.start)
         eventually("connected") { client.state.value.babies.singleOrNull()?.health == LinkHealth.OK }
+        return baby
+    }
+
+    @Test fun parentPhoneWithUserInterface() {
+        val baby = startParentWithUserInterface()
         screenshot("6-parent-running")
+        tap(R.string.more)
+        screenshot("6a-parent-more")
+        tap(R.string.more)
+        tap(R.string.dark)
+        screenshot("6b-night")
+        device.pressBack()
         tap(R.string.video)
         eventually("video") { client.state.value.babies.single().videoWidth > 0 || !client.state.value.babies.single().videoAllowed }
         SystemClock.sleep(2000)

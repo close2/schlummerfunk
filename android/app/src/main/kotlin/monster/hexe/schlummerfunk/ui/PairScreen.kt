@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -22,10 +23,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
@@ -64,7 +67,7 @@ fun PairScreen(state: UiState, client: Client, close: () -> Unit) {
             PairingPhase.SHOW_CODE -> {
                 Text(stringResource(R.string.pair_show), style = MaterialTheme.typography.titleMedium)
                 val image = remember(pairing.code) { qr(pairing.code).asImageBitmap() }
-                Image(image, null, Modifier.fillMaxWidth().aspectRatio(1f), filterQuality = FilterQuality.None)
+                Image(image, null, Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(20.dp)), filterQuality = FilterQuality.None)
                 Small(stringResource(R.string.pair_show_text))
                 TextButton({
                     clipboard.setPrimaryClip(ClipData.newPlainText("schlummerfunk", pairing.code).apply {
@@ -74,15 +77,16 @@ fun PairScreen(state: UiState, client: Client, close: () -> Unit) {
             }
             PairingPhase.CONFIRM -> {
                 Text(stringResource(R.string.pair_confirm, pairing.peerName), style = MaterialTheme.typography.titleLarge)
-                Small(stringResource(R.string.pair_confirm_text))
+                Compare(pairing.compare)
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Button({ client.send(Command.AnswerPairing(true)) }) { Text(stringResource(R.string.allow)) }
-                    OutlinedButton({ client.send(Command.AnswerPairing(false)) }) { Text(stringResource(R.string.refuse)) }
+                    Button({ client.send(Command.AnswerPairing(true)) }, Modifier.weight(1f)) { Text(stringResource(R.string.allow)) }
+                    OutlinedButton({ client.send(Command.AnswerPairing(false)) }, Modifier.weight(1f)) { Text(stringResource(R.string.refuse)) }
                 }
             }
             PairingPhase.SEARCHING, PairingPhase.WAIT_CONFIRM -> {
                 CircularProgressIndicator()
                 Text(stringResource(if (pairing.phase == PairingPhase.SEARCHING) R.string.pair_searching else R.string.pair_wait))
+                if (pairing.phase == PairingPhase.WAIT_CONFIRM) Compare(pairing.compare)
             }
             PairingPhase.DONE -> {
                 Text(stringResource(R.string.pair_done, pairing.peerName), color = Good, style = MaterialTheme.typography.titleLarge)
@@ -102,6 +106,13 @@ fun PairScreen(state: UiState, client: Client, close: () -> Unit) {
             }
         }
     }
+}
+
+/** Different digits mean that somebody has put themselves between the phones. */
+@Composable
+private fun Compare(code: String) {
+    Text(code, Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.displaySmall, textAlign = TextAlign.Center)
+    Small(stringResource(R.string.pair_compare))
 }
 
 private fun qr(text: String): Bitmap {

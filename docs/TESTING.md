@@ -40,6 +40,10 @@ Test the Pixel and the Samsung in both roles. The parent phone **unplugged, lyin
 | Swipe the app away on the parent phone | sound continues |
 | Restart the baby phone | alarm on the parent phone, "Tap to resume" on the baby phone after unlocking |
 | "Force stop" on the baby phone (app settings) | alarm on the parent phone |
+| Turn the media volume of the parent phone to zero | a soft chime after about 10 s, "Turn up" on the screen |
+| Connect and disconnect Bluetooth headphones on the parent phone | the screen names them; afterwards the speaker plays again |
+| Incoming phone call on each phone | afterwards the sound works again, or an alarm rings |
+| `adb shell am kill` or a memory-hungry game on the parent phone | monitoring returns by itself within 2 minutes, or a notification chimes |
 | "Force stop" on the parent phone | **nothing happens.** Android also removes the watchdog alarm. Only the user can do this |
 | Kill the parent process as the system would (below) | the app returns by itself and rings |
 | Parent phone with Bluetooth headphones, then cause an alarm | alarm comes from the phone, too |

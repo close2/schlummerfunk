@@ -199,6 +199,7 @@ class Discovery(context: Context, private val scope: CoroutineScope) {
     fun stopSearching() {
         discovery?.let { try { nsd.stopServiceDiscovery(it) } catch (_: IllegalArgumentException) { } }
         discovery = null
+        resolving = false // if Android has forgotten to answer
         queue.clear()
         found.clear()
         if (multicast.isHeld) multicast.release()

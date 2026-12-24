@@ -29,6 +29,9 @@ class MicMeter(private val clock: () -> Long) {
         count = 0
     }
 
+    /** Something was heard since the last [reset]. Until then [status] may be OK only because it is too early to tell. */
+    val proven: Boolean @Synchronized get() = lastSignal > 0
+
     /** 16 bit little endian PCM. */
     @Synchronized
     fun onSamples(pcm: ByteArray, sampleRate: Int, channels: Int) {

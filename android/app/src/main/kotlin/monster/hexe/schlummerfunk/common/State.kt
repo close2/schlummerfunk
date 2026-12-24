@@ -90,7 +90,9 @@ data class ListenerState(val id: String, val name: String, val route: Route, val
 enum class PairingPhase { SHOW_CODE, CONFIRM, SEARCHING, WAIT_CONFIRM, DONE, REFUSED, EXPIRED, INVALID, OUTDATED, FULL }
 
 @Serializable
-data class PairingState(val phase: PairingPhase, val code: String = "", val peerName: String = "")
+data class PairingState(val phase: PairingPhase, val code: String = "", val peerName: String = "",
+    /** Both phones must show the same digits. */
+    val compare: String = "")
 
 @Serializable
 data class Ringing(val source: String, val reason: AlarmReason)
@@ -107,6 +109,8 @@ data class UiState(
     val pairing: PairingState? = null,
     val problems: List<Ringing> = emptyList(),
     val ringing: Boolean = false,
+    /** Parent phone: name of headphones or the like that get the sound. */
+    val output: String? = null,
     val micLevel: Float? = null,
     val micOk: Boolean = true,
     val serverConnected: Boolean? = null,

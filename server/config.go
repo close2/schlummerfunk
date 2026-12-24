@@ -18,6 +18,7 @@ type Config struct {
 
 	StunListen     string
 	StunPublicPort int
+	StunHost       string
 	RelayKeys      []string
 	RelayPublicIP  net.IP
 	RelayBindIP    string
@@ -74,6 +75,8 @@ func LoadConfig(getenv func(string) string) (*Config, error) {
 		MaxConnections:      num("MAX_CONNECTIONS", 5000, 1, 1000000),
 		MaxConnectionsPerIP: num("MAX_CONNECTIONS_PER_IP", 32, 1, 100000),
 	}
+
+	c.StunHost = str("STUN_HOST", c.PublicHost)
 
 	for _, p := range splitList(str("TRUSTED_PROXIES", "127.0.0.0/8,::1/128")) {
 		prefix, err := netip.ParsePrefix(p)

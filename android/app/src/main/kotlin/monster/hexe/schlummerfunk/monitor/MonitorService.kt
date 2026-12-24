@@ -10,6 +10,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.media.AudioAttributes
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
@@ -19,6 +21,7 @@ import android.os.RemoteException
 import android.os.SystemClock
 import android.view.Surface
 import java.util.Base64
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.android.asCoroutineDispatcher
@@ -83,7 +86,8 @@ class MonitorService : Service(), Signaling.Listener {
         Diag.log("service created, Android ${Build.VERSION.SDK_INT}, ${Build.MANUFACTURER} ${Build.MODEL}")
         createChannels(this)
         thread = HandlerThread("monitor", android.os.Process.THREAD_PRIORITY_AUDIO).apply { start() }
-        scope = CoroutineScope(SupervisorJob() + Handler(thread.looper).asCoroutineDispatcher())
+        scope = CoroutineScope(SupervisorJob() + Handler(thread.looper).asCoroutineDispatcher() +
+            CoroutineExceptionHandler { _, e -> Diag.log("error: ${e.stackTraceToString().take(1500)}") }) // one bad message must not end the night
         store = Store(this)
         log = EventLog(this)
         awake = Awake(this)
@@ -95,9 +99,13 @@ class MonitorService : Service(), Signaling.Listener {
             while (isActive) {
                 delay(250)
                 n++
-                (monitor as? BabyMonitor)?.sendLevel()?.also { dirty = true }
-                if (n % 2 == 0) tick()
-                publish()
+                try {
+                    (monitor as? BabyMonitor)?.sendLevel()?.also { dirty = true }
+                    if (n % 2 == 0) tick()
+                    publish()
+                } catch (e: RuntimeException) {
+                    if (failures++ % 100 == 0) Diag.log("loop failed: ${e.stackTraceToString().take(1500)}")
+                }
             }
         }
     }
@@ -126,7 +134,7 @@ class MonitorService : Service(), Signaling.Listener {
                         (monitor as? ParentMonitor)?.let { if (watch) it.watchdogFired() else log.add(LogKind.WATCHDOG) }
                     }
                 } else if (monitorIsOff()) {
-                    askToResume(this, Cause.KILLED)
+                    askToResume(this, Cause.KILLED, stored.role)
                     return stopped(startId)
                 }
             }
@@ -168,6 +176,7 @@ class MonitorService : Service(), Signaling.Listener {
         if (monitor != null) return
         Diag.log("start as $role")
         running = true
+        lastTick = SystemClock.elapsedRealtime()
         store.update { it.copy(running = true) }
         awake.on()
         val s = openSignaling(role)
@@ -186,6 +195,7 @@ class MonitorService : Service(), Signaling.Listener {
         m.stop(byUser = true)
         monitor = null
         running = false
+        lastTick = 0
         store.update { it.copy(running = false) }
         log.add(LogKind.STOPPED)
         watchdog.off()
@@ -243,6 +253,7 @@ class MonitorService : Service(), Signaling.Listener {
         s.add(p.id, PairKeys(Base64.getDecoder().decode(p.key)), p.server, p.relayKey.ifEmpty { null }, p.lan.mapNotNull(::parseHostPort))
 
     private var ticks = 0
+    private var failures = 0
 
     private fun tick() {
         val now = SystemClock.elapsedRealtime()
@@ -256,18 +267,19 @@ class MonitorService : Service(), Signaling.Listener {
         val parent = m as? ParentMonitor
         try {
             m?.tick(now)
+            if (m != null) lastTick = now // otherwise the watchdog starts everything again
         } catch (e: RuntimeException) { // one bad tick must not end the night
-            Diag.log("tick failed: ${e.stackTraceToString().take(1500)}")
+            if (failures++ % 100 == 0) Diag.log("tick failed: ${e.stackTraceToString().take(1500)}")
         }
         if (parent != null) {
-            if (store.data.settings.watchdog) watchdog.feed() else watchdog.off()
+            if (!store.data.settings.watchdog) watchdog.off() else if (!hangs()) watchdog.feed()
             showAlarm(parent.ringing.map { it.second }.toSet())
         }
         if (signalingRole == Role.PARENT && ticks % 8 == 0) {
             val searching = pairing != null || parent?.allConnected == false
             if (searching) {
                 discovery.search { found -> signaling?.setDiscovered(found) }
-                signaling?.connectLan()
+                signaling?.connectLan(replaceSilent = pairing == null)
             } else discovery.stopSearching()
             if (parent != null && ticks % 120 == 0) rememberAddresses()
         }
@@ -317,6 +329,7 @@ class MonitorService : Service(), Signaling.Listener {
                 val invite = Invite.decode(command.code)
                 val problem = when {
                     invite == null -> PairingPhase.INVALID
+                    invite.pk.isEmpty() -> PairingPhase.OUTDATED
                     System.currentTimeMillis() / 1000 > invite.exp + 60 -> PairingPhase.EXPIRED
                     else -> null
                 }
@@ -392,7 +405,10 @@ class MonitorService : Service(), Signaling.Listener {
         if (id == Pairing.ID) pairing?.onReachable() else monitor?.onReachable(id)
     }
 
-    override fun onStateChanged() { dirty = true }
+    override fun onStateChanged() {
+        dirty = true
+        monitor?.onIceServers()
+    }
 
     override fun onServerError(url: String, code: String) {
         Diag.log("server says: $code")
@@ -527,13 +543,20 @@ class MonitorService : Service(), Signaling.Listener {
         const val MAX_PAIRS = 4
         private const val CHANNEL_STATUS = "status"
         private const val CHANNEL_ALARM = "alarm"
-        private const val CHANNEL_RESUME = "resume"
+        // Android remembers the sound of a channel forever, so a new sound needs a new name.
+        private const val CHANNEL_RESUME_PARENT = "resume-parent"
+        private const val CHANNEL_RESUME_BABY = "resume-baby"
         private const val ID_STATUS = 1
         private const val ID_ALARM = 2
         private const val ID_RESUME = 3
 
         /** The service was started from the visible app and may therefore use the camera later. */
         @Volatile var cameraReady = false
+
+        @Volatile private var lastTick = 0L
+
+        /** Monitoring should be running in this process, but nothing happens any more. */
+        fun hangs(): Boolean = lastTick.let { it != 0L && SystemClock.elapsedRealtime() - it > 30_000 }
 
         fun start(context: Context) {
             context.startForegroundService(Intent(context, MonitorService::class.java).setAction(ACTION_START))
@@ -545,7 +568,11 @@ class MonitorService : Service(), Signaling.Listener {
         /** Continues monitoring if it was running. The microphone can only be started by the user, playback alone. */
         fun resume(context: Context, cause: Cause) {
             createChannels(context)
-            val stored = Store(context).data
+            // For example "the phone has booted", which can arrive minutes late.
+            if (lastTick != 0L && cause != Cause.WATCHDOG) return
+            val store = Store(context)
+            val stored = store.data
+            if (store.unreadable) return askToResume(context, cause, Role.PARENT)
             if (!stored.running) return
             if (stored.role == Role.PARENT && cause != Cause.BOOT) try {
                 context.startForegroundService(Intent(context, MonitorService::class.java).setAction(ACTION_RESUME)
@@ -554,18 +581,21 @@ class MonitorService : Service(), Signaling.Listener {
             } catch (e: IllegalStateException) { // not allowed from the background
                 Diag.log("cannot resume: ${e.message}")
             }
-            askToResume(context, cause)
+            askToResume(context, cause, stored.role)
         }
 
-        private fun askToResume(context: Context, cause: Cause) {
+        /** The parent phone rings until somebody looks. The baby phone stays silent and dark: the parent phone tells the parents. */
+        private fun askToResume(context: Context, cause: Cause, role: Role?) {
             Diag.log("asking the user to resume after $cause")
-            val open = PendingIntent.getActivity(context, 4, Intent(context, MainActivity::class.java)
-                .setAction(MainActivity.ACTION_RESUME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE)
+            val open = PendingIntent.getActivity(context, 4, Intent()
+                .setClassName(context, MainActivity.RESUME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE)
             context.getSystemService(NotificationManager::class.java).notify(ID_RESUME,
-                Notification.Builder(context, CHANNEL_RESUME).setSmallIcon(R.drawable.ic_status)
+                Notification.Builder(context, if (role == Role.BABY) CHANNEL_RESUME_BABY else CHANNEL_RESUME_PARENT).setSmallIcon(R.drawable.ic_status)
                     .setContentTitle(context.getString(R.string.resume_title)).setContentText(context.getString(R.string.resume_text))
                     .setCategory(Notification.CATEGORY_ALARM).setVisibility(Notification.VISIBILITY_PUBLIC)
-                    .setContentIntent(open).setFullScreenIntent(open, true).setAutoCancel(true).build())
+                    .setContentIntent(open).setAutoCancel(true)
+                    .apply { if (role != Role.BABY) setFullScreenIntent(open, true) }
+                    .build().apply { if (role != Role.BABY) flags = flags or Notification.FLAG_INSISTENT })
         }
 
         fun createChannels(context: Context) {
@@ -573,7 +603,12 @@ class MonitorService : Service(), Signaling.Listener {
             manager.createNotificationChannel(NotificationChannel(CHANNEL_STATUS, context.getString(R.string.channel_status), NotificationManager.IMPORTANCE_LOW))
             manager.createNotificationChannel(NotificationChannel(CHANNEL_ALARM, context.getString(R.string.channel_alarm), NotificationManager.IMPORTANCE_HIGH)
                 .apply { setSound(null, null); enableVibration(false) }) // AlarmPlayer does this
-            manager.createNotificationChannel(NotificationChannel(CHANNEL_RESUME, context.getString(R.string.channel_resume), NotificationManager.IMPORTANCE_HIGH))
+            manager.deleteNotificationChannel("resume")
+            val chime = Uri.parse("android.resource://${context.packageName}/raw/${context.resources.getResourceEntryName(R.raw.chime)}")
+            manager.createNotificationChannel(NotificationChannel(CHANNEL_RESUME_PARENT, context.getString(R.string.channel_resume), NotificationManager.IMPORTANCE_HIGH)
+                .apply { setSound(chime, AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build()); enableVibration(true) })
+            manager.createNotificationChannel(NotificationChannel(CHANNEL_RESUME_BABY, context.getString(R.string.channel_resume_baby), NotificationManager.IMPORTANCE_HIGH)
+                .apply { setSound(null, null); enableVibration(false) })
         }
 
         fun alarmText(reason: AlarmReason): Int = when (reason) {
@@ -581,6 +616,8 @@ class MonitorService : Service(), Signaling.Listener {
             AlarmReason.NOT_CONNECTED -> R.string.alarm_not_connected
             AlarmReason.STOPPED -> R.string.baby_stopped
             AlarmReason.MICROPHONE -> R.string.alarm_microphone
+            AlarmReason.PLAYBACK -> R.string.alarm_playback
+            AlarmReason.MUTED -> R.string.alarm_muted
             AlarmReason.NOISE -> R.string.alarm_noise
             AlarmReason.MOTION -> R.string.alarm_motion
             AlarmReason.BABY_BATTERY -> R.string.alarm_baby_battery

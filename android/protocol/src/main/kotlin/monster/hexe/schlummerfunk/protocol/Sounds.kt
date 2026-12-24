@@ -19,12 +19,12 @@ enum class SoundKind(val names: List<String>, val filter: Pair<Float, Float>? = 
     DOG(listOf("Dog", "Bark", "Yip", "Bow-wow", "Growling"), 0.6f to 0.05f),
     CAT(listOf("Cat", "Meow", "Caterwaul", "Purr")),
     BIRD(listOf("Bird", "Bird vocalization, bird call, bird song", "Chirp, tweet", "Crow", "Caw", "Pigeon, dove", "Owl", "Chicken, rooster")),
-    TRAFFIC(listOf("Vehicle", "Motor vehicle (road)", "Car", "Vehicle horn, car horn, honking", "Toot", "Car alarm", "Car passing by", "Truck", "Bus",
+    TRAFFIC(listOf("Vehicle", "Motor vehicle (road)", "Car", "Vehicle horn, car horn, honking", "Toot", "Car passing by", "Truck", "Bus",
         "Motorcycle", "Traffic noise, roadway noise", "Engine", "Idling", "Accelerating, revving, vroom", "Rail transport", "Train",
         "Railroad car, train wagon", "Aircraft", "Aircraft engine", "Jet engine", "Propeller, airscrew", "Helicopter",
         "Fixed-wing aircraft, airplane", "Medium engine (mid frequency)", "Light engine (high frequency)", "Heavy engine (low frequency)",
-        "Air horn, truck horn", "Train horn", "Reversing beeps"), 0.7f to 0.02f),
-    SIREN(listOf("Siren", "Emergency vehicle", "Police car (siren)", "Ambulance (siren)", "Fire engine, fire truck (siren)", "Civil defense siren")),
+        "Air horn, truck horn", "Train horn"), 0.7f to 0.02f),
+    SIREN(listOf("Siren", "Emergency vehicle", "Police car (siren)", "Ambulance (siren)", "Fire engine, fire truck (siren)", "Civil defense siren", "Car alarm")),
     WEATHER(listOf("Thunderstorm", "Thunder", "Rain", "Raindrop", "Rain on surface", "Wind"), 0.7f to 0.02f),
     HOUSEHOLD(listOf("Vacuum cleaner", "Blender", "Hair dryer", "Microwave oven", "Toilet flush", "Mechanical fan", "Water tap, faucet",
         "Sink (filling or washing)", "Dishes, pots, and pans", "Drill", "Power tool", "Lawn mower", "Chainsaw")),
@@ -42,7 +42,7 @@ enum class SoundKind(val names: List<String>, val filter: Pair<Float, Float>? = 
         fun of(id: String?): SoundKind? = entries.find { it.id == id }
 
         /** Every human sound, what resembles a baby, and everything the parents must hear. */
-        val PROTECTED: List<String> = CRY.names + VOICE.names + COUGH.names + SMOKE_ALARM.names + BANG.names + listOf("Speech synthesizer", "Bellow",
+        val PROTECTED: List<String> = CRY.names + VOICE.names + COUGH.names + SMOKE_ALARM.names + BANG.names + SIREN.names + listOf("Alarm", "Alarm clock", "Buzzer", "Beep, bleep", "Speech synthesizer", "Bellow",
             "Snicker", "Belly laugh", "Chuckle, chortle", "Sigh", "Choir", "Chant", "Synthetic singing", "Groan", "Grunt", "Whistling", "Breathing",
             "Wheeze", "Snoring", "Gasp", "Pant", "Snort", "Sniff", "Gargling", "Burping, eructation", "Hiccup", "Cheering", "Chatter", "Crowd",
             "Hubbub, speech noise, speech babble", "Whimper (dog)", "Howl", "Cat", "Meow", "Caterwaul", "Goat", "Bleat", "Sheep", "Squeak", "Squeal",
@@ -83,16 +83,28 @@ class NoiseFilter {
     private var pendingSince: Long? = null
     private var otherSince: Long? = null
     private var lastLoud = 0L
+    private var lastCall = 0L
+    private val ignored = ArrayDeque<Pair<Long, Long>>() // when, and for how long
+    /** Until the baby phone has recognised something, nobody knows whether it can. Then there is nothing to wait for. */
+    private var works = true
 
     /** [verdict]: null while the baby phone has not decided. Returns true if the parents should hear about it. */
     fun counts(now: Long, loud: Boolean, verdict: Verdict?): Boolean {
+        val passed = (now - lastCall).coerceIn(0, 500)
+        lastCall = now
+        if (verdict != null) works = true
         if (loud) lastLoud = now
         if (now - lastLoud > PAUSE_MS || (verdict != null && !verdict.other)) otherSince = null
         if (verdict?.other == true) {
             pendingSince = null
             if (!loud) return false
             val since = otherSince ?: now.also { otherSince = it }
-            return now - since >= LONGEST_MS // a long noise might cover up the baby
+            if (now - since >= LONGEST_MS) return true // a long noise might cover up the baby
+            // Short ones again and again: perhaps the model is wrong about this child.
+            while (ignored.isNotEmpty() && now - ignored.first().first > BUDGET_WINDOW_MS) ignored.removeFirst()
+            if (ignored.sumOf { it.second } + passed > BUDGET_MS) return true
+            ignored.addLast(now to passed)
+            return false
         }
         val pending = pendingSince
         if (verdict != null) {
@@ -100,10 +112,12 @@ class NoiseFilter {
             return loud || pending != null
         }
         if (pending == null) {
-            if (loud) pendingSince = now
-            return false
+            if (!loud) return false
+            pendingSince = now
+            return !works
         }
-        if (now - pending < WAIT_MS) return false
+        if (now - pending < WAIT_MS) return !works
+        works = false
         if (!loud) pendingSince = null
         return true
     }
@@ -113,6 +127,9 @@ class NoiseFilter {
         const val WAIT_MS = 2_000L
         const val LONGEST_MS = 5_000L
         const val PAUSE_MS = 3_000L
+        /** No more than this much noise is ignored within [BUDGET_WINDOW_MS]. */
+        const val BUDGET_MS = 10_000L
+        const val BUDGET_WINDOW_MS = 120_000L
     }
 }
 

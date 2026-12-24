@@ -230,6 +230,20 @@ func TestRelayNeedsKey(t *testing.T) {
 			t.Fatalf("attempt %d: got %s", i, code)
 		}
 	}
+	// Somebody else's guesses must not take the relay away from the owner of a key.
+	p.send(message{T: "ice", RelayKey: key})
+	if m := p.want("ice"); !*m.Relay {
+		t.Fatal("right key refused")
+	}
+}
+
+func TestExternalStun(t *testing.T) {
+	_, url := startHub(t, map[string]string{"SF_STUN_LISTEN": "off", "SF_STUN_HOST": "stun.example.com"})
+	p := dial(t, url)
+	p.send(message{T: "ice"})
+	if m := p.want("ice"); len(m.Servers) != 1 || m.Servers[0].URLs[0] != "stun:stun.example.com:3478" {
+		t.Fatalf("got %+v", m)
+	}
 }
 
 func TestConfigErrors(t *testing.T) {

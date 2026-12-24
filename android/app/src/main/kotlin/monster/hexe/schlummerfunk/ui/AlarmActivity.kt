@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
@@ -45,12 +46,13 @@ class AlarmActivity : ComponentActivity() {
                 val state by client.state.collectAsState()
                 LaunchedEffect(state.loaded, state.ringing) { if (state.loaded && !state.ringing) { delay(500); finish() } }
                 val urgent = state.problems.any { it.reason.urgent }
-                Column(Modifier.fillMaxSize().background(if (urgent) Color(0xFF7A1F1A) else MaterialTheme.colorScheme.background).safeDrawingPadding(),
+                Column(Modifier.fillMaxSize().then(if (urgent) Modifier.background(Color(0xFF5E1B1E)) else Modifier.nightSky()).safeDrawingPadding(),
                     Arrangement.spacedBy(24.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
+                    Symbol(R.drawable.ic_warning, if (urgent) Color.White else Warn, 72.dp)
                     state.problems.forEach { p ->
                         val name = state.babies.find { it.id == p.source }?.name
                         Text((if (name != null) "$name\n" else "") + stringResource(MonitorService.alarmText(p.reason)),
-                            style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center, color = Color.White)
+                            style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(horizontal = 24.dp), textAlign = TextAlign.Center, color = Color.White)
                     }
                     Button({ client.send(Command.Silence) }, Modifier.fillMaxWidth(0.8f).heightIn(min = 96.dp)) {
                         Text(stringResource(R.string.silence), style = MaterialTheme.typography.headlineSmall)

@@ -9,6 +9,7 @@ import java.io.File
 import java.io.IOException
 import java.security.GeneralSecurityException
 import java.security.KeyStore
+import java.security.ProviderException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -53,6 +54,10 @@ data class Stored(
 class Store(context: Context, name: String = "store.bin") {
     private val file = AtomicFile(File(context.filesDir, name))
 
+    /** The file exists but its key does not work. Then nobody knows whether monitoring was running. */
+    var unreadable = false
+        private set
+
     var data: Stored = load()
         private set
 
@@ -75,25 +80,41 @@ class Store(context: Context, name: String = "store.bin") {
         }
     }
 
-    private fun load(): Stored = try {
-        val bytes = file.readFully()
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, bytes, 0, 12))
-        AppJson.decodeFromString(Stored.serializer(), String(cipher.doFinal(bytes, 12, bytes.size - 12)))
-    } catch (_: IOException) {
-        Stored()
-    } catch (e: GeneralSecurityException) {
-        Diag.log("store cannot be decrypted: ${e.javaClass.simpleName}")
-        Stored()
-    } catch (e: IllegalArgumentException) {
-        Diag.log("store is damaged: ${e.javaClass.simpleName}")
-        Stored()
-    }.let { if (it.settings.deviceName.isEmpty()) it.copy(settings = it.settings.copy(deviceName = Build.MODEL)) else it }
+    private fun load(): Stored = read().let { if (it.settings.deviceName.isEmpty()) it.copy(settings = it.settings.copy(deviceName = Build.MODEL)) else it }
+
+    private fun read(): Stored {
+        val bytes = try { file.readFully() } catch (_: IOException) { return Stored() } // the first start
+        // The keystore of some phones fails now and then.
+        repeat(4) { attempt ->
+            if (attempt > 0) Thread.sleep(150)
+            try {
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, bytes, 0, 12))
+                return AppJson.decodeFromString(Stored.serializer(), String(cipher.doFinal(bytes, 12, bytes.size - 12)))
+            } catch (e: GeneralSecurityException) {
+                Diag.log("store cannot be decrypted: ${e.javaClass.simpleName}")
+            } catch (e: RuntimeException) { // ProviderException of the keystore, or damaged content
+                Diag.log("store cannot be read: ${e.javaClass.simpleName}")
+            }
+        }
+        unreadable = true
+        return Stored()
+    }
 
     private fun save() {
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, key())
-        val bytes = cipher.iv + cipher.doFinal(AppJson.encodeToString(Stored.serializer(), data).toByteArray())
+        if (unreadable) { // perhaps it can be read after a restart of the phone, so keep it
+            unreadable = false
+            try { file.baseFile.copyTo(File(file.baseFile.path + ".unreadable"), true) } catch (_: IOException) { }
+        }
+        val bytes = try {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, key())
+            cipher.iv + cipher.doFinal(AppJson.encodeToString(Stored.serializer(), data).toByteArray())
+        } catch (e: GeneralSecurityException) {
+            return Diag.log("store cannot be encrypted: ${e.javaClass.simpleName}")
+        } catch (e: ProviderException) {
+            return Diag.log("store cannot be encrypted: ${e.javaClass.simpleName}")
+        }
         val out = file.startWrite()
         try {
             out.write(bytes)
@@ -145,7 +166,7 @@ class EventLog(context: Context) {
 object Diag {
     private var file: File? = null
     private val format = SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.ROOT)
-    private val address = Regex("""\b\d{1,3}(\.\d{1,3}){3}\b|\b(?:[0-9a-fA-F]{1,4}:){3,}[0-9a-fA-F:]*""")
+    private val address = Regex("""\b\d{1,3}(\.\d{1,3}){3}\b|\b(?:[0-9a-fA-F]{1,4}:){3,}[0-9a-fA-F:]*|(?:[0-9a-fA-F]{1,4}:)*[0-9a-fA-F]{0,4}::[0-9a-fA-F:]*""")
 
     @Synchronized
     fun init(context: Context) {
@@ -154,12 +175,13 @@ object Diag {
     }
 
     @Synchronized
-    fun log(message: String) {
+    fun log(text: String) {
+        val message = text.replace(address, "<address>")
         android.util.Log.i("schlummerfunk", message)
         val f = file ?: return
         try {
             if (f.length() > 2_000_000) f.renameTo(File(f.parentFile, "report-old.txt"))
-            f.appendText(format.format(Date()) + " " + message.replace(address, "<address>") + "\n")
+            f.appendText(format.format(Date()) + " " + message + "\n")
         } catch (_: IOException) { }
     }
 }

@@ -142,11 +142,11 @@ func (s *IceService) Close() {
 
 // Servers is what a phone gets as ICE configuration.
 func (s *IceService) Servers(relay bool) ([]iceServer, int) {
-	if s.cfg.StunListen == "off" {
+	if s.cfg.StunListen == "off" && s.cfg.StunHost == s.cfg.PublicHost {
 		return []iceServer{}, 0
 	}
 	host := net.JoinHostPort(s.cfg.PublicHost, fmt.Sprint(s.cfg.StunPublicPort))
-	out := []iceServer{{URLs: []string{"stun:" + host}}}
+	out := []iceServer{{URLs: []string{"stun:" + net.JoinHostPort(s.cfg.StunHost, fmt.Sprint(s.cfg.StunPublicPort))}}}
 	if relay && s.cfg.RelayEnabled() {
 		user, pass, err := turn.GenerateLongTermTURNRESTCredentials(s.secret, "sf", credentialLifetime)
 		if err != nil {

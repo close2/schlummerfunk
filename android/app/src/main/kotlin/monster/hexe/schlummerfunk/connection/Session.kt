@@ -38,7 +38,7 @@ class Session(
     private val role: Role,
     val sid: String,
     private val deviceName: String,
-    servers: List<IceServer>,
+    private var servers: List<IceServer>,
     private val listener: Listener,
 ) : PeerConnection.Observer {
     interface Listener {
@@ -54,7 +54,8 @@ class Session(
 
     data class Stats(val audioPackets: Long, val route: Route, val rttMs: Int?, val lost: Long)
 
-    private val pc: PeerConnection = checkNotNull(rtc.factory.createPeerConnection(Rtc.configuration(servers), this)) { "no peer connection" }
+    private val pc: PeerConnection = checkNotNull(rtc.factory.createPeerConnection(Rtc.configuration(servers), this)
+        ?: rtc.factory.createPeerConnection(Rtc.configuration(emptyList()), this)) { "no peer connection" }
     private val live = channel("live", 0, reliable = false)
     private val ctl = channel("ctl", 1, reliable = true)
     private val sequence = SignalSequence()
@@ -123,6 +124,13 @@ class Session(
 
     private fun send(channel: DataChannel, text: String) {
         if (!closed && channel.state() == DataChannel.State.OPEN) channel.send(DataChannel.Buffer(ByteBuffer.wrap(text.toByteArray()), false))
+    }
+
+    /** They arrive after the connection to the server, and are renewed later. A repair uses them. */
+    fun setServers(new: List<IceServer>) {
+        if (closed || new == servers) return
+        servers = new
+        if (!pc.setConfiguration(Rtc.configuration(new))) Diag.log("new ice servers refused")
     }
 
     // Baby phone

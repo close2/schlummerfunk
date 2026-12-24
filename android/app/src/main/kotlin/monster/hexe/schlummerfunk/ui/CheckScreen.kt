@@ -17,9 +17,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -36,13 +38,16 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import monster.hexe.schlummerfunk.R
 import monster.hexe.schlummerfunk.common.Command
+import monster.hexe.schlummerfunk.common.Playback
 import monster.hexe.schlummerfunk.common.UiState
+import monster.hexe.schlummerfunk.monitor.Output
 import monster.hexe.schlummerfunk.monitor.readPower
 import monster.hexe.schlummerfunk.protocol.LinkHealth
 import monster.hexe.schlummerfunk.protocol.Role
 
-/** [required]: monitoring cannot work without it. */
-class Item(val title: Int, val problem: Int, val ok: Boolean, val text: Int? = null, val required: Boolean = false, val permission: String? = null, val fix: Intent? = null)
+/** [required]: monitoring cannot work without it. [serious]: it works, but not reliably. */
+class Item(val title: Int, val problem: Int, val ok: Boolean, val text: Int? = null, val required: Boolean = false, val permission: String? = null, val fix: Intent? = null,
+    val serious: Boolean = required, val action: ((Context) -> Unit)? = null)
 
 private fun Context.granted(p: String) = checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
 
@@ -61,9 +66,15 @@ fun checks(context: Context, state: UiState): List<Item> = buildList {
         if (Build.VERSION.SDK_INT >= 33) Manifest.permission.POST_NOTIFICATIONS else null,
         Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)))
     add(Item(R.string.check_battery, R.string.bad_battery, power.isIgnoringBatteryOptimizations(context.packageName), R.string.check_battery_text,
-        fix = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, app)))
+        fix = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, app), serious = true))
     add(Item(R.string.check_saver, R.string.bad_saver, !power.isPowerSaveMode, fix = Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS)))
     if (state.role == Role.PARENT) {
+        if (state.settings.playback != Playback.ALERTS) {
+            val audio = context.getSystemService(AudioManager::class.java)
+            add(Item(R.string.check_media, R.string.bad_media, audio.getStreamVolume(AudioManager.STREAM_MUSIC) * 5 >= audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC),
+                R.string.check_media_text, serious = true, action = ::raiseVolume))
+            add(Item(R.string.check_output, R.string.bad_output, Output(context).external() == null, R.string.check_output_text, fix = Intent(Settings.ACTION_BLUETOOTH_SETTINGS)))
+        }
         add(Item(R.string.check_mic, R.string.bad_mic_parent, context.granted(Manifest.permission.RECORD_AUDIO), permission = Manifest.permission.RECORD_AUDIO, fix = details))
         if (state.settings.watchdog && Build.VERSION.SDK_INT >= 31)
             add(Item(R.string.check_exact, R.string.bad_exact, context.getSystemService(AlarmManager::class.java).canScheduleExactAlarms(), R.string.check_exact_text,
@@ -82,18 +93,32 @@ fun checks(context: Context, state: UiState): List<Item> = buildList {
     add(Item(R.string.check_charging, R.string.bad_charging, readPower(context).charging))
 }
 
+/** Loud enough to hear a quiet baby. Shows Android's volume control, so that it can be adjusted at once. */
+fun raiseVolume(context: Context) {
+    val audio = context.getSystemService(AudioManager::class.java)
+    try {
+        audio.setStreamVolume(AudioManager.STREAM_MUSIC, audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC) / 2, AudioManager.FLAG_SHOW_UI)
+    } catch (_: SecurityException) { // "do not disturb"
+        open(context, Intent(Settings.ACTION_SOUND_SETTINGS))
+    }
+}
+
 /** What is wrong, and next to it the button that repairs it. */
 @Composable
 fun CheckRow(item: Item, requestPermission: (String) -> Unit) {
     val context = LocalContext.current
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(if (item.ok) "✓" else "!", color = if (item.ok) Good else if (item.required) Bad else Warn)
+    Row(Modifier.fillMaxWidth().heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Symbol(if (item.ok) R.drawable.ic_good else R.drawable.ic_warning, if (item.ok) Good else if (item.serious) Bad else Warn)
         Column(Modifier.weight(1f)) {
             Text(stringResource(if (item.ok) item.title else item.problem))
             if (!item.ok) item.text?.let { Small(stringResource(it)) }
         }
-        if (!item.ok && (item.fix != null || item.permission != null)) Button({
-            if (item.permission != null) requestPermission(item.permission) else open(context, item.fix!!)
+        if (!item.ok && (item.fix != null || item.permission != null || item.action != null)) FilledTonalButton({
+            when {
+                item.action != null -> item.action(context)
+                item.permission != null -> requestPermission(item.permission)
+                else -> open(context, item.fix!!)
+            }
         }) { Text(stringResource(R.string.fix)) }
     }
 }

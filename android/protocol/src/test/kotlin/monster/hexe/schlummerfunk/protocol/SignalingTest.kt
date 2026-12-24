@@ -94,6 +94,13 @@ class SignalingTest {
         assertTrue("no key", talk(Frame("join", topic = key.lanTopic).encode(), Frame("msg", data = "AAAA").encode()))
         assertTrue("says nothing", talk())
         assertTrue("only noise", talk("x".repeat(70_000)))
+        // One byte now and then must not keep a place forever.
+        java.net.Socket("127.0.0.1", lan.port).use { s ->
+            var alive = true
+            val end = System.nanoTime() + 5_000_000_000
+            while (alive && System.nanoTime() < end) try { s.getOutputStream().write('x'.code); Thread.sleep(100) } catch (_: java.io.IOException) { alive = false }
+            assertFalse("slow noise", alive)
+        }
         assertTrue(got.isEmpty())
         val good = Frame("msg", data = key.seal(Signal("hello", sid = "a"), Role.PARENT, key.lanTopic))
         assertFalse("a paired phone may stay", talk(Frame("join", topic = key.lanTopic).encode(), good.encode()))

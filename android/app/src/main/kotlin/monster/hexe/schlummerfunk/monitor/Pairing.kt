@@ -14,6 +14,8 @@ import monster.hexe.schlummerfunk.protocol.Role
 import monster.hexe.schlummerfunk.protocol.Signal
 import monster.hexe.schlummerfunk.protocol.SignalSequence
 import monster.hexe.schlummerfunk.protocol.Signaling
+import monster.hexe.schlummerfunk.protocol.comparisonCode
+import monster.hexe.schlummerfunk.protocol.fingerprint
 import monster.hexe.schlummerfunk.protocol.parseHostPort
 import monster.hexe.schlummerfunk.protocol.toBase64
 import monster.hexe.schlummerfunk.protocol.toHex
@@ -24,9 +26,9 @@ class Pairing private constructor(
     private val invite: Invite,
     private val signaling: Signaling,
     private val settings: Settings,
+    private val exchange: PairingExchange,
     private val onPaired: (StoredPair) -> Unit,
 ) {
-    private val exchange = PairingExchange(invite.secret)
     private val sequence = SignalSequence()
     private val sid = Crypto.randomId()
     private var peerKey: String? = null
@@ -35,7 +37,8 @@ class Pairing private constructor(
     private val startedAt = System.currentTimeMillis()
 
     var state = PairingState(if (role == Role.BABY) PairingPhase.SHOW_CODE else PairingPhase.SEARCHING,
-        code = if (role == Role.BABY) invite.encode() else "", peerName = invite.name)
+        code = if (role == Role.BABY) invite.encode() else "", peerName = invite.name,
+        compare = if (role == Role.PARENT) comparisonCode(invite.secret, invite.pk, exchange.publicKey) else "")
         private set
 
     private fun signal(kind: String) = Signal(kind, PROTOCOL_VERSION, PROTOCOL_MIN_VERSION, sid, name = settings.deviceName, pub = exchange.publicKey)
@@ -56,12 +59,14 @@ class Pairing private constructor(
                 else if (peerKey == null && state.phase == PairingPhase.SHOW_CODE) {
                     if (!signal.compatible) { finish(PairingPhase.OUTDATED); return }
                     peerKey = key
-                    state = state.copy(phase = PairingPhase.CONFIRM, peerName = clean(signal.name))
+                    state = state.copy(phase = PairingPhase.CONFIRM, peerName = clean(signal.name),
+                        compare = comparisonCode(invite.secret, invite.pk, key))
                 }
             }
-            Signal.PAIR_OK -> if (role == Role.PARENT && !finished) {
+            // Somebody with a photo of the code could answer, too, but does not have the key of the baby phone.
+            Signal.PAIR_OK -> if (role == Role.PARENT && !finished && fingerprint(signal.pub.orEmpty()) == invite.pk) {
                 if (!signal.compatible) finish(PairingPhase.OUTDATED)
-                else save(signal.pub ?: return, clean(signal.name))
+                else save(signal.pub!!, clean(signal.name))
             }
             Signal.PAIR_NO -> if (role == Role.PARENT && !finished) finish(PairingPhase.REFUSED)
         }
@@ -113,14 +118,16 @@ class Pairing private constructor(
         private fun clean(name: String?) = name.orEmpty().filter { !it.isISOControl() }.trim().take(40).ifEmpty { "?" }
 
         fun asBaby(signaling: Signaling, settings: Settings, addresses: List<String>, port: Int, onPaired: (StoredPair) -> Unit): Pairing {
-            val invite = Invite.create(settings.deviceName, settings.server, settings.relayKey.ifEmpty { null },
+            val new = Invite.create(settings.deviceName, settings.server, settings.relayKey.ifEmpty { null },
                 addresses.map { "$it:$port" }, System.currentTimeMillis() / 1000)
+            val exchange = PairingExchange(new.secret)
+            val invite = new.copy(pk = fingerprint(exchange.publicKey))
             signaling.add(ID, PairKeys(invite.secret), invite.server, invite.relayKey)
-            return Pairing(Role.BABY, invite, signaling, settings, onPaired)
+            return Pairing(Role.BABY, invite, signaling, settings, exchange, onPaired)
         }
 
         fun asParent(signaling: Signaling, settings: Settings, invite: Invite, onPaired: (StoredPair) -> Unit): Pairing {
-            val pairing = Pairing(Role.PARENT, invite, signaling, settings, onPaired)
+            val pairing = Pairing(Role.PARENT, invite, signaling, settings, PairingExchange(invite.secret), onPaired)
             val lan: List<InetSocketAddress> = invite.lan.take(8).mapNotNull(::parseHostPort)
             signaling.add(ID, PairKeys(invite.secret), invite.server, invite.relayKey, lan)
             return pairing

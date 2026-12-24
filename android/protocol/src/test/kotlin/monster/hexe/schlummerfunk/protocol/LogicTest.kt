@@ -173,7 +173,20 @@ class LogicTest {
         book.set("a", AlarmReason.CONNECTION, true)
         assertEquals("a real alarm goes on", 1, book.ringing(500_000).size)
         assertEquals(1, book.ringing(900_000).size)
-        assertEquals(listOf(AlarmReason.CONNECTION, AlarmReason.MICROPHONE, AlarmReason.BABY_HOT), AlarmReason.entries.filter { it.urgent })
+        assertEquals(listOf(AlarmReason.CONNECTION, AlarmReason.MICROPHONE, AlarmReason.BABY_HOT, AlarmReason.PLAYBACK), AlarmReason.entries.filter { it.urgent })
+    }
+
+    @Test fun missingBabyPhoneIsNotForgotten() {
+        val book = AlarmBook(300_000, 20_000, 600_000)
+        book.set("a", AlarmReason.NOT_CONNECTED, true)
+        assertEquals(1, book.ringing(0).size)
+        assertTrue(book.ringing(20_000).isEmpty())
+        assertTrue(book.ringing(619_999).isEmpty())
+        assertEquals("reminds", 1, book.ringing(620_000).size)
+        assertEquals(1, book.ringing(639_999).size)
+        assertTrue("briefly", book.ringing(640_000).isEmpty())
+        book.silence(641_000)
+        assertTrue("somebody knows about it", book.ringing(9_000_000).isEmpty())
     }
 
     @Test fun batteryWarnsOncePerLimit() {

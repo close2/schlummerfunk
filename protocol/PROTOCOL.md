@@ -39,7 +39,8 @@ Devices use `min(v, peer v)`. If that is below either side's `min`, both show "p
 ## Session
 
 1. The parent sends `hello` with a new `sid`, and repeats it until it gets an `offer`.
-2. The baby closes an older session of this pair, creates a peer connection and sends `offer`.
+2. The baby creates a peer connection and sends `offer`. An older session of this pair ends only when the `answer` arrives:
+   a `hello` alone could be a recorded old one, an `answer` names the new session of the baby.
    A repeated `hello` with a known `sid` makes the baby repeat its current offer.
 3. The parent sends `answer`; both sides send `cand`.
 4. To repair a session the parent sends `restart`; the baby sends an `offer` with an ICE restart.
@@ -107,14 +108,17 @@ closes connections with an unknown topic, or without a valid envelope within 5 s
 
 The QR code holds `schlummerfunk://pair?d=` + base64url of
 
-`{"v":1,"s":base64url(secret[32]),"exp":unix seconds,"name":…,"server":"wss://…","relayKey":…,"lan":["192.0.2.7:47113"]}`
+`{"v":1,"s":base64url(secret[32]),"exp":unix seconds,"name":…,"server":"wss://…","relayKey":…,"lan":["192.0.2.7:47113"],"pk":base64url(SHA-256(baby's pub))}`
 
 It is valid for 5 minutes and for one device. The secret is used like a pair key (topics, envelope),
 with these signals:
 
 1. parent → baby `pair-req`: `pub`, `name`. `pub` is an ephemeral P-256 key (base64, X.509 SubjectPublicKeyInfo).
-2. The baby phone asks its user to confirm the name.
-3. baby → parent `pair-ok`: `pub`, `name`, or `pair-no`.
+2. Both phones show `PBKDF2-HMAC-SHA256(pk || parent's pub, secret, 20000 rounds, 32 bit) mod 10^6` as six digits.
+   The baby phone asks its user to compare them and to confirm the name.
+3. baby → parent `pair-ok`: `pub`, `name`, or `pair-no`. The parent ignores a `pub` that does not match `pk`.
 4. Both compute `pairKey = HKDF(ECDH || secret, "sf1 pair-key")` and forget the secret.
 
 The ephemeral keys make sure that a photo of the QR code does not reveal the later traffic.
+`pk` and the digits make sure that somebody with a photo cannot get between the phones during pairing either.
+The relay key, however, is readable for everybody who sees the code.

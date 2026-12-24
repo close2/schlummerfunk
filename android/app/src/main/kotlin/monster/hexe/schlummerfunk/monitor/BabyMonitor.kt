@@ -46,6 +46,8 @@ interface Monitor {
     fun onNetworkChange(now: Long)
     fun onSettings(settings: Settings)
     fun onPairsChanged()
+    /** The server has sent other addresses for STUN and relay. */
+    fun onIceServers()
     fun fill(state: UiState): UiState
 }
 
@@ -81,6 +83,9 @@ class BabyMonitor(
         private set
     private var loudest = SILENCE_DB
     private val sessions = LinkedHashMap<String, Listener>()
+    /** Asked for by a parent phone that seems to be connected already. They replace the old session only when it has answered:
+     *  the request alone could be an old one that somebody has recorded. */
+    private val candidates = HashMap<String, Listener>()
     private var rtc: Rtc? = null
     private var audioSource: AudioSource? = null
     private var audioTrack: AudioTrack? = null
@@ -122,6 +127,7 @@ class BabyMonitor(
     }
 
     private fun tearDown() {
+        candidates.keys.toList().forEach(::dropCandidate)
         sessions.keys.toList().forEach { drop(it, "stopped") }
         releaseCamera()
         audioTrack?.dispose(); audioTrack = null
@@ -150,9 +156,13 @@ class BabyMonitor(
         changed()
     }
 
+    private fun dropCandidate(id: String) { candidates.remove(id)?.session?.close() }
+
+    override fun onIceServers() = (sessions + candidates).forEach { (id, l) -> l.session.setServers(signaling.iceServers(id)) }
+
     override fun onSignal(id: String, signal: Signal) {
         val pair = store.data.pairs.find { it.id == id } ?: return
-        val current = sessions[id]
+        val current = candidates[id]?.takeIf { it.session.peerSid == signal.sid } ?: sessions[id]
         if (signal.k == Signal.HELLO) {
             val r = rtc ?: return
             if (!signal.compatible) {
@@ -160,10 +170,10 @@ class BabyMonitor(
                 return
             }
             if (current?.session?.peerSid == signal.sid) return current.session.repeatOffer()
-            drop(id, "replaced")
+            dropCandidate(id)
             val now = SystemClock.elapsedRealtime()
             val session = Session(scope, r, Role.BABY, Crypto.randomId(), settings.deviceName, signaling.iceServers(id), this)
-            sessions[id] = Listener(pair, session, now)
+            (if (id in sessions) candidates else sessions)[id] = Listener(pair, session, now)
             session.startAsBaby(signal.sid, audioTrack ?: return)
             changed()
             return
@@ -174,6 +184,11 @@ class BabyMonitor(
             return
         }
         if (current == null || signal.sid != current.session.peerSid || signal.to != current.session.sid) return
+        if (signal.k == Signal.ANSWER && candidates[id] === current) { // knows our session, so it is the parent phone of right now
+            candidates.remove(id)
+            drop(id, "replaced")
+            sessions[id] = current
+        }
         current.session.onSignal(signal)
     }
 
@@ -192,16 +207,20 @@ class BabyMonitor(
     }
 
     override fun onPairsChanged() {
-        sessions.keys.filter { id -> store.data.pairs.none { it.id == id } }.forEach { drop(it, "removed") }
+        sessions.keys.filter { id -> store.data.pairs.none { it.id == id } }.forEach {
+            dropCandidate(it)
+            drop(it, "removed")
+        }
     }
 
     override fun tick(now: Long) {
         ticks++
         if (ticks % 4 == 0) {
-            power = readPower(context)
+            power = readPower(context, power.hot)
             beat++
             val status = mic.status()
-            val ok = status == MicMeter.Status.OK || sessions.values.none { it.session.connected }
+            // After a failure it must have delivered something before it counts as repaired.
+            val ok = if (sessions.values.none { it.session.connected }) micWasOk else status == MicMeter.Status.OK && (micWasOk || mic.proven)
             if (ok != micWasOk) {
                 micWasOk = ok
                 if (!ok) log.add(LogKind.MIC_FAILED, detail = status.name)
@@ -227,6 +246,7 @@ class BabyMonitor(
         }
         sessions.entries.filter { (_, l) -> now - l.lastHeard > if (l.session.connected) 45_000 else 60_000 }.map { it.key }
             .forEach { drop(it, "silent") }
+        candidates.filterValues { now - it.createdAt > 30_000 }.keys.toList().forEach(::dropCandidate)
         if (sound.tick(now)) changed()
         if (mapper != null && now - lastRenewal > 30 * 60_000) {
             lastRenewal = now
@@ -343,7 +363,7 @@ class BabyMonitor(
 
     // Session.Listener
 
-    private fun of(session: Session) = sessions.values.find { it.session === session }
+    private fun of(session: Session) = (sessions.values + candidates.values).find { it.session === session }
 
     override fun send(session: Session, signal: Signal) {
         of(session)?.let { signaling.send(it.pair.id, signal) }

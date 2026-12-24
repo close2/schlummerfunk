@@ -5,6 +5,7 @@ import android.os.SystemClock
 import android.view.Surface
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlin.math.max
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import monster.hexe.schlummerfunk.common.BabyState
@@ -64,6 +65,14 @@ class ParentMonitor(
     private val ownBattery = BatteryWatch()
     private var rtc: Rtc? = null
     private val voice = MicMeter { SystemClock.elapsedRealtime() }
+    private val output = Output(context)
+    private var external: String? = null
+    private var mutedSince = 0L
+    @Volatile private var playedAt = 0L
+    private var playbackExpectedSince = 0L
+    private var playbackFailedAt = 0L
+    private var rebuiltAt = 0L
+    private var connectedAt = 0L
     private var ticks = 0
     private var beat = 0
     var ringing: List<Pair<String, AlarmReason>> = emptyList()
@@ -73,8 +82,46 @@ class ParentMonitor(
     private val settings get() = store.data.settings
 
     override fun start() {
-        rtc = Rtc(context, Role.PARENT) { pcm, rate, channels -> voice.onSamples(pcm, rate, channels) }
+        build()
         onPairsChanged()
+    }
+
+    private fun build() {
+        rtc = Rtc(context, Role.PARENT, onPlayed = { _, _, _ -> playedAt = SystemClock.elapsedRealtime() }) { pcm, rate, channels -> voice.onSamples(pcm, rate, channels) }
+    }
+
+    /**
+     * WebRTC gives up playing for good after one error, and everything else would still look fine.
+     * Therefore it has to prove all the time that it plays.
+     */
+    private fun checkPlayback(now: Long) {
+        if (babies.values.none { it.link.state == ParentLink.State.CONNECTED }) {
+            playbackExpectedSince = now
+            // Long enough for a new connection after the repair. Without one there is nothing to play.
+            if (now - connectedAt > 40_000) playbackFailedAt = 0
+        } else connectedAt = now
+        if (playedAt > playbackFailedAt && plays) playbackFailedAt = 0
+        if (now - max(playedAt, playbackExpectedSince) > 5_000) {
+            if (playbackFailedAt == 0L) playbackFailedAt = now
+            if (now - rebuiltAt > 30_000) {
+                Diag.log("nothing is played, starting audio again")
+                rebuiltAt = now
+                babies.values.forEach { it.beforeRebuild() }
+                rtc?.dispose()
+                build()
+                babies.values.forEach { it.afterRebuild(now) }
+            }
+        }
+        if (alarms.set("", AlarmReason.PLAYBACK, playbackFailedAt != 0L && now - playbackFailedAt > 10_000)) Diag.log("this phone cannot play")
+    }
+
+    val plays: Boolean get() = SystemClock.elapsedRealtime() - playedAt < 1000
+
+    private fun checkOutput(now: Long) {
+        external = output.external()
+        if (!output.muted || settings.playback == Playback.ALERTS || babies.isEmpty()) mutedSince = 0
+        else if (mutedSince == 0L) mutedSince = now
+        alarms.set("", AlarmReason.MUTED, mutedSince != 0L && now - mutedSince > 8_000) // not while somebody is just turning it
     }
 
     override fun stop(byUser: Boolean) {
@@ -122,6 +169,8 @@ class ParentMonitor(
     override fun onReachable(id: String) { babies[id]?.link?.onReachable(SystemClock.elapsedRealtime()) }
     override fun onNetworkChange(now: Long) = babies.values.forEach { it.link.onNetworkChange(now) }
 
+    override fun onIceServers() = babies.values.forEach { it.session?.setServers(signaling.iceServers(it.id)) }
+
     override fun onSettings(settings: Settings) {
         babies.values.forEach { it.applyVolume() }
         changed()
@@ -156,6 +205,7 @@ class ParentMonitor(
         if (ticks % 4 == 0) {
             beat++
             babies.values.forEach { it.session?.send(Live(Live.HEARTBEAT, beat)); it.readStats() }
+            checkOutput(now)
             val power = readPower(context)
             if (ownBattery.update(power.percent, power.charging)) {
                 log.add(LogKind.PARENT_BATTERY, detail = "${power.percent}")
@@ -163,7 +213,22 @@ class ParentMonitor(
                 raise("", AlarmReason.PARENT_BATTERY)
             } else if (power.charging) alarms.set("", AlarmReason.PARENT_BATTERY, false)
         }
-        babies.values.forEach { it.tick(now) }
+        // An error in one place must neither stop the others nor the alarm.
+        babies.values.forEach { b ->
+            try {
+                b.tick(now)
+                b.failures = 0
+            } catch (e: RuntimeException) {
+                if (b.failures++ == 0) Diag.log("tick failed: ${e.stackTraceToString().take(1500)}")
+                if (b.failures > 10) raise(b.id, AlarmReason.CONNECTION)
+            }
+        }
+        try {
+            checkPlayback(now)
+        } catch (e: RuntimeException) {
+            Diag.log("playback check failed: $e")
+            raise("", AlarmReason.PLAYBACK)
+        }
         expiry.entries.filter { now >= it.value }.map { it.key }.forEach { key ->
             expiry.remove(key)
             alarms.set(key.first, key.second, false)
@@ -185,7 +250,7 @@ class ParentMonitor(
     override fun fill(state: UiState) = state.copy(
         babies = babies.values.map { it.state() },
         problems = alarms.active().map { Ringing(it.first, it.second) },
-        ringing = ringing.isNotEmpty(),
+        ringing = ringing.isNotEmpty(), output = external,
     )
 
     private companion object {
@@ -197,6 +262,8 @@ class ParentMonitor(
     private inner class Baby(val id: String) : ParentLink.Actions, Session.Listener {
         val link = ParentLink(this)
         var session: Session? = null
+        var failures = 0
+        private var resetAt = 0L
         private var watch = LinkWatch(SystemClock.elapsedRealtime())
         private val battery = BatteryWatch()
         private val gate = NoiseGate()
@@ -251,6 +318,7 @@ class ParentMonitor(
 
         override fun reset(sid: String) {
             closeSession()
+            resetAt = SystemClock.elapsedRealtime()
             val r = rtc ?: return
             session = Session(scope, r, Role.PARENT, sid, settings.deviceName, signaling.iceServers(id), this)
         }
@@ -270,7 +338,7 @@ class ParentMonitor(
             if (signal.to != s.sid) return
             when (signal.k) {
                 Signal.BYE -> {
-                    Diag.log("session ended by the baby phone, ${signal.why}")
+                    Diag.log("session ended by the baby phone, ${signal.why?.take(20)}")
                     if (signal.why == Signal.BY_USER) {
                         stopped = true
                         alarms.forget(id) // for example "not charging": it was unplugged first
@@ -297,7 +365,8 @@ class ParentMonitor(
             val heard = if (micOk && lastBeat > 0) minOf(lastBeat, lastSound) else lastBeat
             val alive = heard > 0 && now - heard < ParentLink.ALIVE_MS
             if (heard > 0) watch.alive(maxOf(heard, watchedUntil)).also { watchedUntil = maxOf(heard, watchedUntil) }
-            link.tick(now, alive)
+            if (session == null && now - resetAt > 5_000) link.start(now) // it could not be created
+            else link.tick(now, alive)
             val old = health
             health = watch.health(now, settings.warnSeconds * 1000L, settings.alarmSeconds * 1000L)
             if (health != old) {
@@ -505,6 +574,17 @@ class ParentMonitor(
                 surface = null
                 r.releaseEglSurface(done)
             } else done()
+        }
+
+        fun beforeRebuild() {
+            closeSession()
+            renderer?.release()
+            renderer = null
+        }
+
+        fun afterRebuild(now: Long) {
+            link.start(now)
+            surface?.let { s -> surface = null; if (s.isValid) setSurface(s) { } }
         }
 
         private fun closeSession() {

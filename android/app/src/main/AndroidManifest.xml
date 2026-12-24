@@ -49,6 +49,12 @@
             </intent-filter>
         </activity>
 
+        <!-- Starts monitoring at once. Not exported: other apps must not be able to do that. -->
+        <activity-alias
+            android:name=".ui.ResumeActivity"
+            android:exported="false"
+            android:targetActivity=".ui.MainActivity" />
+
         <activity
             android:name=".ui.AlarmActivity"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode"

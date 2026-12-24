@@ -93,7 +93,13 @@ class Rtc(context: Context, role: Role, onPlayed: ((ByteArray, Int, Int) -> Unit
                 mandatory.add(MediaConstraints.KeyValuePair(k, "false"))
         }
 
-        fun configuration(servers: List<IceServer>) = PeerConnection.RTCConfiguration(servers.filter { it.urls.isNotEmpty() }.map {
+        private val iceUrl = Regex("(stun|stuns|turn|turns):[A-Za-z0-9._:\\[\\]-]{1,255}(\\?transport=(udp|tcp))?")
+
+        /** The list comes from the server. One bad address would make WebRTC refuse the whole connection. */
+        private fun usable(servers: List<IceServer>) = servers.take(8).map { s -> s.copy(urls = s.urls.take(8).filter(iceUrl::matches)) }
+            .filter { s -> s.urls.isNotEmpty() && (s.urls.none { it.startsWith("turn") } || !s.username.isNullOrEmpty() && !s.credential.isNullOrEmpty()) }
+
+        fun configuration(servers: List<IceServer>) = PeerConnection.RTCConfiguration(usable(servers).map {
             PeerConnection.IceServer.builder(it.urls).setUsername(it.username.orEmpty()).setPassword(it.credential.orEmpty()).createIceServer()
         }).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN

@@ -23,6 +23,7 @@ const (
 	maxMessageBytes = 64 << 10
 	maxTopics       = 16
 	sendQueue       = 128
+	maxQueuedBytes  = 1 << 20
 	idleTimeout     = 90 * time.Second
 	writeTimeout    = 10 * time.Second
 )
@@ -54,10 +55,15 @@ type client struct {
 	send   chan message
 	cancel context.CancelFunc
 	topics map[string]int
+	queued atomic.Int64 // bytes
 }
 
 // deliver never blocks: a client that does not read is disconnected and will reconnect.
 func (c *client) deliver(m message) {
+	if c.queued.Add(int64(len(m.Data))) > maxQueuedBytes {
+		c.cancel()
+		return
+	}
 	select {
 	case c.send <- m:
 	default:
@@ -153,7 +159,8 @@ func (h *Hub) forward(c *client, m message) (code string) {
 	return ""
 }
 
-// relayAllowed checks the key in constant time and limits guessing per address.
+// relayAllowed checks the key in constant time. Wrong keys are counted per address; the caller disconnects
+// clients that are "rate-limited", which together with the length of the keys makes guessing hopeless.
 func (h *Hub) relayAllowed(key string, ip netip.Prefix) (ok bool, code string) {
 	if key == "" || !h.cfg.RelayEnabled() {
 		return false, ""
@@ -164,15 +171,12 @@ func (h *Hub) relayAllowed(key string, ip netip.Prefix) (ok bool, code string) {
 		want := sha256.Sum256([]byte(k))
 		match |= subtle.ConstantTimeCompare(given[:], want[:])
 	}
+	if match == 1 {
+		return true, "" // even if somebody else behind the same address is guessing
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	lim := h.guesses[ip]
-	if lim != nil && lim.Tokens() < 1 {
-		return false, "rate-limited"
-	}
-	if match == 1 {
-		return true, ""
-	}
 	if lim == nil {
 		if len(h.guesses) > 10000 {
 			clear(h.guesses)
@@ -180,7 +184,9 @@ func (h *Hub) relayAllowed(key string, ip netip.Prefix) (ok bool, code string) {
 		lim = rate.NewLimiter(rate.Every(30*time.Second), 10)
 		h.guesses[ip] = lim
 	}
-	lim.Allow()
+	if !lim.Allow() {
+		return false, "rate-limited"
+	}
 	return false, "bad-relay-key"
 }
 
@@ -273,6 +279,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			case <-ctx.Done():
 				return
 			case m := <-c.send:
+				c.queued.Add(-int64(len(m.Data)))
 				b, _ := json.Marshal(m)
 				wctx, done := context.WithTimeout(ctx, writeTimeout)
 				err := ws.Write(wctx, websocket.MessageText, b)
@@ -286,6 +293,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	c.deliver(message{T: "welcome", V: 1})
 	limit := rate.NewLimiter(20, 100)
+	wrongKeys := 0
 	for {
 		rctx, done := context.WithTimeout(ctx, idleTimeout)
 		_, b, err := ws.Read(rctx)
@@ -322,6 +330,12 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				relay, code = h.relayAllowed(m.RelayKey, ip)
 				servers, ttl := h.ice(relay)
 				c.deliver(message{T: "ice", Servers: servers, Relay: ptr(relay), TTL: ttl})
+				if code == "rate-limited" {
+					if wrongKeys++; wrongKeys > 3 {
+						ws.Close(websocket.StatusPolicyViolation, "rate-limited")
+						return
+					}
+				}
 			default:
 				// A newer app may know more types than this server.
 			}

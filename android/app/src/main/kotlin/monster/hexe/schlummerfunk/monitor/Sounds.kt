@@ -32,12 +32,17 @@ class AlarmPlayer(private val context: Context) {
     private val vibrator = context.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
     private var track: AudioTrack? = null
     private var oldVolume: Int? = null
+    private var factor = 1f
+    private var missed = 0
     var tone = Tone.NONE
         private set
 
     /** As loud as set in the app, not as the alarm clock. [gradually]: starts quietly, so that nobody is startled. */
     fun play(new: Tone, settings: Settings, gradually: Boolean) {
-        if (new == tone) return
+        if (new == tone) { // if the sound has failed, try again now and then
+            if (tone != Tone.NONE && track == null && ++missed % 10 == 0) track = sound(tone, settings.forceSpeaker, gradually = false)
+            return
+        }
         stop()
         tone = new
         if (new == Tone.NONE) return
@@ -45,38 +50,47 @@ class AlarmPlayer(private val context: Context) {
         val volume = audio.getStreamVolume(AudioManager.STREAM_ALARM)
         val force = settings.forceSpeaker
         val wanted = (max * settings.alarmVolume / 100f).roundToInt().coerceIn(1, max)
-        var factor = 1f
+        factor = 1f
         if (volume > wanted) factor = quieter(volume, wanted)
         else if (force && volume < wanted) try {
             audio.setStreamVolume(AudioManager.STREAM_ALARM, wanted, 0)
             oldVolume = volume
         } catch (_: SecurityException) { } // not allowed in "do not disturb"
 
-        val pcm = if (new == Tone.ALARM) alarm() else chime()
-        try {
-            track = AudioTrack.Builder()
-                .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
-                .setAudioFormat(AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(RATE)
-                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
-                .setTransferMode(AudioTrack.MODE_STATIC).setBufferSizeInBytes(pcm.size * 2).build().apply {
-                    write(pcm, 0, pcm.size)
-                    setLoopPoints(0, pcm.size, -1)
-                    if (force) audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-                        .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }?.let { preferredDevice = it }
-                    setVolume(factor)
-                    if (gradually && new == Tone.ALARM) createVolumeShaper(VolumeShaper.Configuration.Builder().setDuration(RISE_MS)
-                        .setCurve(floatArrayOf(0f, 1f), floatArrayOf(0.1f, 1f)).setInterpolatorType(VolumeShaper.Configuration.INTERPOLATOR_TYPE_LINEAR)
-                        .build()).apply(VolumeShaper.Operation.PLAY)
-                    play()
-                }
-        } catch (e: RuntimeException) { // no audio track left: vibration still works
-            Diag.log("alarm sound failed: $e")
-        }
+        track = sound(new, force, gradually)
         val pattern = if (new == Tone.ALARM) longArrayOf(0, 400, 1600) else longArrayOf(0, 150, 5850)
         val effect = VibrationEffect.createWaveform(pattern, 0)
         if (Build.VERSION.SDK_INT >= 33) vibrator.vibrate(effect, VibrationAttributes.createForUsage(VibrationAttributes.USAGE_ALARM))
         else @Suppress("DEPRECATION") vibrator.vibrate(effect, AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build())
+    }
+
+    /** Null if Android has no audio track left. Vibration still works then. */
+    private fun sound(tone: Tone, force: Boolean, gradually: Boolean): AudioTrack? {
+        val pcm = if (tone == Tone.ALARM) alarm() else chime()
+        var t: AudioTrack? = null
+        return try {
+            t = AudioTrack.Builder()
+                .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
+                .setAudioFormat(AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(RATE)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
+                .setTransferMode(AudioTrack.MODE_STATIC).setBufferSizeInBytes(pcm.size * 2).build()
+            t.apply {
+                check(write(pcm, 0, pcm.size) == pcm.size) { "nothing written" }
+                setLoopPoints(0, pcm.size, -1)
+                if (force) audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                    .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }?.let { preferredDevice = it }
+                setVolume(factor)
+                if (gradually && tone == Tone.ALARM) createVolumeShaper(VolumeShaper.Configuration.Builder().setDuration(RISE_MS)
+                    .setCurve(floatArrayOf(0f, 1f), floatArrayOf(0.1f, 1f)).setInterpolatorType(VolumeShaper.Configuration.INTERPOLATOR_TYPE_LINEAR)
+                    .build()).apply(VolumeShaper.Operation.PLAY)
+                play()
+            }
+        } catch (e: RuntimeException) {
+            Diag.log("alarm sound failed: $e")
+            t?.release()
+            null
+        }
     }
 
     fun stop() {
@@ -116,6 +130,22 @@ class AlarmPlayer(private val context: Context) {
     private companion object {
         const val RATE = 44100
         const val RISE_MS = 30_000L
+    }
+}
+
+/** Where the sound of the baby comes out. */
+class Output(context: Context) {
+    private val audio = context.getSystemService(AudioManager::class.java)
+
+    val muted: Boolean get() = audio.getStreamVolume(AudioManager.STREAM_MUSIC) == 0
+
+    /** Headphones or the like: easily forgotten, and then nobody hears anything. */
+    fun external(): String? = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull { it.type in EXTERNAL }
+        ?.let { it.productName?.toString()?.ifBlank { null } ?: "?" }
+
+    private companion object {
+        val EXTERNAL = setOf(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_WIRED_HEADSET,
+            AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_HEARING_AID, 26, 27) // BLE headset and speaker
     }
 }
 
@@ -178,15 +208,15 @@ class SoundPlayer(private val context: Context) {
                 } catch (e: IOException) {
                     release(); player = null; Diag.log("sound file: ${e.javaClass.simpleName}")
                     return
-                } catch (e: SecurityException) {
-                    release(); player = null; Diag.log("sound file: not allowed")
+                } catch (e: RuntimeException) { // not allowed, or not an address at all
+                    release(); player = null; Diag.log("sound file: ${e.javaClass.simpleName}")
                     return
                 }
             }
             return
         }
         val pcm = noise(name)
-        track = AudioTrack.Builder().setAudioAttributes(attributes)
+        track = try { AudioTrack.Builder().setAudioAttributes(attributes)
             .setAudioFormat(AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(RATE)
                 .setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
             .setTransferMode(AudioTrack.MODE_STATIC).setBufferSizeInBytes(pcm.size * 2).build().apply {
@@ -195,6 +225,10 @@ class SoundPlayer(private val context: Context) {
                 setVolume(volume)
                 play()
             }
+        } catch (e: RuntimeException) {
+            Diag.log("soothing sound failed: $e")
+            null
+        }
     }
 
     /** Returns true if the timer has just switched the sound off. */

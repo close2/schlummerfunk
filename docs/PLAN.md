@@ -2,7 +2,7 @@
 
 ## Principles
 
-1. **Never fail silently.** Every interruption either heals within 30 seconds or raises an alarm.
+1. **Never fail silently.** Every interruption of the connection either heals within 30 seconds or raises an alarm.
 2. **Local first.** No internet, account or push service is needed on the same network.
 3. **The server knows nothing.** It sees IP addresses and timing, never sound, video or keys.
 4. **Always visible.** The baby phone shows that it is monitoring, and who listens or watches.
@@ -30,13 +30,16 @@ Also: silenced or dead microphone, low battery on either phone, unplugged charge
 The alarm must not wake the baby without need. Only a lost connection, a dead microphone and an overheated phone ring the real alarm,
 which rises from quiet to the volume set in the app within 30 s. Batteries and the like chime softly. A baby phone that
 was stopped on purpose, or was never found since the start, chimes for 20 s only.
-A watchdog in the system alarm manager sounds if the app itself dies.
+If the parent phone cannot play sound any more, audio is started again; if that does not help, it alarms. A volume of zero gives a soft hint.
+If the system ends the parent app, Android usually starts it again within seconds. If not, or if the app hangs, a watchdog in the
+system alarm manager starts it after at most 90 seconds, later if exact alarms are not allowed. If Android forbids starting, a
+notification chimes until somebody taps it. This needs the exception from battery optimisation to be reliable.
 
 ## Noise filter
 
 Off until the parents switch it on. The baby phone names sounds with the YAMNet model; the parent phone shows them.
 Only dogs, traffic and weather can be ignored, only if two looks in a row are certain and no voice, cry or alarm has more than a trace,
-and for at most 5 seconds at a time. If recognition is unsure, late or broken, the noise is let through.
+for at most 5 seconds at a time and 10 seconds within two minutes. If recognition is unsure, late or broken, the noise is let through.
 Measured before release: 40 recordings of crying babies and 120 of talking children, also at 2 to 5 % of the loudness: none was ever ignored.
 Mixed with louder traffic or barking, up to 8 % of the half seconds were.
 

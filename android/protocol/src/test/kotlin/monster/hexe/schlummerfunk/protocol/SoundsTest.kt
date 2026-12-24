@@ -57,6 +57,26 @@ class SoundsTest {
         assertTrue(h.counts(250, true, baby))
     }
 
+    @Test fun repeatedShortNoiseIsNotIgnoredForever() {
+        // Two seconds of "dog", four seconds of quiet, again and again: the model could be wrong about this child.
+        val f = NoiseFilter()
+        val counted = (0L..60_000L step 250).firstOrNull { t -> f.counts(t, t % 6000 < 2000, if (t % 6000 < 2000) dog else null) }
+        assertNotNull(counted)
+        assertTrue("$counted", counted!! in 20_000..40_000)
+        val rare = NoiseFilter()
+        assertTrue((0L..600_000L step 250).none { t -> rare.counts(t, t % 60_000 < 2000, if (t % 60_000 < 2000) dog else null) })
+    }
+
+    @Test fun withoutRecognitionNothingIsDelayedAgain() {
+        val f = NoiseFilter()
+        assertEquals(2000L, (0L..5000L step 250).first { f.counts(it, true, null) })
+        f.counts(6000, false, null)
+        assertTrue(f.counts(20_000, true, null))
+        f.counts(20_250, true, baby)
+        f.counts(20_500, false, null)
+        assertFalse("works after all", f.counts(40_000, true, null))
+    }
+
     @Test fun windowConvertsSampleRates() {
         for (rate in listOf(8000, 16000, 44100, 48000)) {
             val w = SoundWindow()

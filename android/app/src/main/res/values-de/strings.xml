@@ -58,7 +58,6 @@
     <string name="pair_searching">Suche das Babyhandy …</string>
     <string name="pair_wait">Bitte auf dem Babyhandy bestätigen</string>
     <string name="pair_confirm">Darf %1$s zuhören?</string>
-    <string name="pair_confirm_text">Nur zustimmen, wenn es das Handy vor dir ist.</string>
     <string name="allow">Erlauben</string>
     <string name="refuse">Ablehnen</string>
     <string name="pair_done">Gekoppelt mit %1$s</string>
@@ -76,7 +75,6 @@
     <string name="route_direct">direkt</string>
     <string name="route_relay">über Relay</string>
     <string name="silent_for">Seit %1$d s nichts gehört</string>
-    <string name="battery">Akku %1$d %%</string>
     <string name="charging">lädt</string>
     <string name="baby_stopped">Überwachung wurde am Babyhandy beendet</string>
     <string name="outdated">Bitte die App auf beiden Handys aktualisieren</string>
@@ -99,7 +97,6 @@
     <string name="sound_minutes">%1$d min</string>
     <string name="sound_endless">endlos</string>
     <string name="play">Abspielen</string>
-    <string name="baby_listeners">Verbundene Handys</string>
     <string name="baby_nobody">Noch niemand verbunden</string>
     <string name="watching">sieht zu</string>
     <string name="speaks">spricht</string>
@@ -206,8 +203,6 @@
     <string name="bad_charging">Dieses Handy lädt nicht</string>
     <string name="filter">Geräusche ignorieren, die nicht vom Baby sind</string>
     <string name="filter_text">Nur Hunde, Verkehr und Wetter, und nur wenn die App sehr sicher ist. In der Liste stehen sie trotzdem. Gilt für „Nur bei Geräuschen“ und das Klingeln.</string>
-    <string name="quiet_minutes">Ruhig seit %1$d min</string>
-    <string name="quiet_hours">Ruhig seit %1$d h %2$d min</string>
     <string name="not_quiet">Noch nicht lange ruhig</string>
     <string name="last_noise">Letztes Geräusch %1$s</string>
     <string name="heard">Gehört</string>
@@ -228,4 +223,24 @@
     <string name="kind_bang">Knall</string>
     <string name="kind_smoke">Rauchmelder?</string>
     <string name="kind_unknown">Geräusch</string>
+    <string name="alarm_playback">Dieses Handy kann den Ton nicht abspielen</string>
+    <string name="alarm_muted">Die Lautstärke dieses Handys ist auf null</string>
+    <string name="channel_resume_baby">Überwachung unterbrochen (Babyhandy)</string>
+    <string name="check_short">Nacht-Check</string>
+    <string name="more">Mehr</string>
+    <string name="quiet_for">Ruhig seit</string>
+    <string name="hours">%1$d h %2$02d</string>
+    <string name="noisy">Gerade Geräusche</string>
+    <string name="baby_heard">Der Ton wird übertragen</string>
+    <string name="louder">Lauter stellen</string>
+    <string name="output">Der Ton kommt aus „%1$s“</string>
+    <string name="check_media">Lautstärke für den Ton des Babys</string>
+    <string name="bad_media">Die Lautstärke ist sehr niedrig</string>
+    <string name="check_media_text">Du würdest dein Baby nicht hören.</string>
+    <string name="check_output">Der Ton kommt aus diesem Handy</string>
+    <string name="bad_output">Kopfhörer oder ein Lautsprecher sind verbunden</string>
+    <string name="check_output_text">Das Baby ist nur dort zu hören.</string>
+    <string name="pair_compare">Beide Handys müssen dieselbe Zahl zeigen. Wenn nicht: ablehnen.</string>
+    <string name="first_baby">Verbinde dieses Handy mit dem Handy der Eltern. Das ist nur einmal nötig.</string>
+    <string name="first_parent">Verbinde dieses Handy mit dem Handy, das beim Kind bleibt. Das ist nur einmal nötig.</string>
 </resources>

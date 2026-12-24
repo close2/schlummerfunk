@@ -30,10 +30,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -54,7 +59,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import java.io.IOException
@@ -97,12 +104,12 @@ class MainActivity : ComponentActivity() {
         client = Client(applicationContext)
         client.bind()
         if (savedInstanceState == null) onNewIntent(intent)
-        setContent { AppTheme { Surface(Modifier.fillMaxSize()) { Content() } } }
+        setContent { AppTheme { Surface(Modifier.fillMaxSize().nightSky(), color = Color.Transparent, contentColor = MaterialTheme.colorScheme.onBackground) { Content() } } }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (intent.action == ACTION_RESUME) resumeAsked = true
+        if (intent.component?.className == RESUME) resumeAsked = true
     }
 
     override fun onStop() {
@@ -185,7 +192,9 @@ class MainActivity : ComponentActivity() {
             Column(Modifier.widthIn(max = 640.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (!state.loaded) return@Column CircularProgressIndicator()
                 if (screen != Screen.HOME) Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton({ if (screen == Screen.PAIR) client.send(Command.EndPairing); screen = Screen.HOME }) { Text("← " + stringResource(R.string.back)) }
+                    IconButton({ if (screen == Screen.PAIR) client.send(Command.EndPairing); screen = Screen.HOME }) {
+                        Icon(painterResource(R.drawable.ic_back), stringResource(R.string.back))
+                    }
                     Text(stringResource(when (screen) {
                         Screen.PAIR -> if (state.role == Role.BABY) R.string.pair_add_parent else R.string.pair_add_baby
                         Screen.SETTINGS -> R.string.settings
@@ -206,12 +215,20 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun Welcome() {
-        Text("schlummerfunk", style = MaterialTheme.typography.headlineMedium)
-        Text(stringResource(R.string.welcome))
-        for ((role, title, text) in listOf(Triple(Role.BABY, R.string.role_baby, R.string.role_baby_text), Triple(Role.PARENT, R.string.role_parent, R.string.role_parent_text)))
-            Section(stringResource(title)) {
-                Text(stringResource(text))
-                Button({ client.send(Command.SetRole(role)) }, Modifier.fillMaxWidth()) { Text(stringResource(title)) }
+        Column(Modifier.fillMaxWidth().padding(vertical = 40.dp), Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally) {
+            Symbol(R.drawable.ic_status, MaterialTheme.colorScheme.primary, 88.dp)
+            Text("schlummerfunk", style = MaterialTheme.typography.headlineLarge)
+            Text(stringResource(R.string.welcome), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        for ((role, icon, texts) in listOf(Triple(Role.BABY, R.drawable.ic_mic, R.string.role_baby to R.string.role_baby_text),
+            Triple(Role.PARENT, R.drawable.ic_headphones, R.string.role_parent to R.string.role_parent_text)))
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(MaterialTheme.colorScheme.surfaceContainer)
+                .clickable { client.send(Command.SetRole(role)) }.padding(24.dp), Arrangement.spacedBy(20.dp), Alignment.CenterVertically) {
+                Symbol(icon, MaterialTheme.colorScheme.primary, 40.dp)
+                Column {
+                    Text(stringResource(texts.first), style = MaterialTheme.typography.titleLarge)
+                    Text(stringResource(texts.second), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
         Small(stringResource(R.string.not_medical))
     }
@@ -221,32 +238,44 @@ class MainActivity : ComponentActivity() {
         var stopping by remember { mutableStateOf(false) }
         val baby = state.role == Role.BABY
         val pairs = state.pairs.filter { it.role == state.role }
-        Text(stringResource(if (baby) R.string.role_baby else R.string.role_parent), style = MaterialTheme.typography.headlineMedium)
+        Row(Modifier.padding(vertical = 8.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+            Symbol(R.drawable.ic_status, MaterialTheme.colorScheme.primary, 30.dp)
+            Text(stringResource(if (baby) R.string.role_baby else R.string.role_parent), style = MaterialTheme.typography.headlineMedium)
+        }
         if (state.running) {
             if (baby) BabyPhoneView(state) else ParentPhoneView(state, client) {
                 granted(Manifest.permission.RECORD_AUDIO).also { if (!it) requestPermission(Manifest.permission.RECORD_AUDIO) }
             }
-            OutlinedButton(darken, Modifier.fillMaxWidth()) { Text(stringResource(R.string.dark)) }
-            OutlinedButton({ stopping = true }, Modifier.fillMaxWidth()) { Text(stringResource(R.string.stop)) }
+            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp)) {
+                OutlinedButton(darken, Modifier.weight(1f).heightIn(min = 52.dp)) { Labelled(R.drawable.ic_status, stringResource(R.string.dark)) }
+                OutlinedButton({ stopping = true }, Modifier.weight(1f).heightIn(min = 52.dp)) { Labelled(R.drawable.ic_stop, stringResource(R.string.stop)) }
+            }
         } else {
             if (state.settings.checkUpdates) UpdateHint()
             // Settings change outside of the app.
             val round by produceState(0) { while (true) { delay(1000); value++ } }
             val problems = remember(round, state) { checks(this, state) }.filter { !it.ok && it.title != R.string.check_connection }
             if (pairs.isNotEmpty()) Button({ if (problems.any { it.required && it.permission == null }) go(Screen.CHECK) else start(true) },
-                Modifier.fillMaxWidth().heightIn(min = 72.dp)) { Text(stringResource(R.string.start), style = MaterialTheme.typography.titleLarge) }
+                Modifier.fillMaxWidth().padding(vertical = 8.dp).heightIn(min = 88.dp), shape = RoundedCornerShape(32.dp)) { Text(stringResource(R.string.start), style = MaterialTheme.typography.headlineSmall) }
             if (problems.isNotEmpty()) Section { problems.forEach { CheckRow(it, ::requestPermission) } }
         }
-        OutlinedButton({ go(Screen.CHECK) }, Modifier.fillMaxWidth()) { Text(stringResource(R.string.check)) }
+        if (pairs.isEmpty()) Text(stringResource(if (baby) R.string.first_baby else R.string.first_parent), color = MaterialTheme.colorScheme.onSurfaceVariant)
         Section(stringResource(R.string.pairs)) {
             pairs.forEach { PairRow(it) }
-            Button({ go(Screen.PAIR) }) { Text(stringResource(if (baby) R.string.pair_add_parent else R.string.pair_add_baby)) }
+            val text = stringResource(if (baby) R.string.pair_add_parent else R.string.pair_add_baby)
+            if (pairs.isEmpty()) Button({ go(Screen.PAIR) }, Modifier.fillMaxWidth().heightIn(min = 56.dp)) { Text(text) }
+            else TextButton({ go(Screen.PAIR) }) { Text(text) }
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-            TextButton({ go(Screen.SETTINGS) }) { Text(stringResource(R.string.settings)) }
-            TextButton({ go(Screen.LOG) }) { Text(stringResource(R.string.log)) }
-            if (!state.running) TextButton({ client.send(Command.SetRole(null)) }) { Text(stringResource(R.string.change_role)) }
+        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp)) {
+            for ((icon, text, target) in listOf(Triple(R.drawable.ic_good, R.string.check_short, Screen.CHECK), Triple(R.drawable.ic_history, R.string.log, Screen.LOG),
+                Triple(R.drawable.ic_settings, R.string.settings, Screen.SETTINGS)))
+                Column(Modifier.weight(1f).clip(RoundedCornerShape(20.dp)).background(MaterialTheme.colorScheme.surfaceContainer).clickable { go(target) }.padding(vertical = 14.dp, horizontal = 4.dp),
+                    Arrangement.spacedBy(6.dp), Alignment.CenterHorizontally) {
+                    Symbol(icon, MaterialTheme.colorScheme.secondary, 24.dp)
+                    Text(stringResource(text), style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                }
         }
+        if (!state.running) TextButton({ client.send(Command.SetRole(null)) }) { Text(stringResource(R.string.change_role)) }
         if (stopping) Confirm(stringResource(R.string.stop_question), stringResource(if (baby) R.string.stop_warning else R.string.stop_warning_parent),
             stringResource(R.string.stop), onNo = { stopping = false }) { stopping = false; client.send(Command.Stop) }
     }
@@ -256,9 +285,16 @@ class MainActivity : ComponentActivity() {
         var removing by remember { mutableStateOf(false) }
         var renaming by remember { mutableStateOf<String?>(null) }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(pair.name, Modifier.weight(1f))
-            TextButton({ renaming = pair.name }) { Text(stringResource(R.string.rename)) }
-            TextButton({ removing = true }) { Text(stringResource(R.string.remove)) }
+            var menu by remember { mutableStateOf(false) }
+            Symbol(R.drawable.ic_phone, MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(pair.name, Modifier.weight(1f).padding(start = 12.dp))
+            Box {
+                IconButton({ menu = true }) { Icon(painterResource(R.drawable.ic_menu), stringResource(R.string.more)) }
+                DropdownMenu(menu, { menu = false }) {
+                    DropdownMenuItem({ Text(stringResource(R.string.rename)) }, { menu = false; renaming = pair.name })
+                    DropdownMenuItem({ Text(stringResource(R.string.remove)) }, { menu = false; removing = true })
+                }
+            }
         }
         if (removing) Confirm(stringResource(R.string.remove_question, pair.name), stringResource(R.string.remove_text), stringResource(R.string.remove),
             onNo = { removing = false }) { removing = false; client.send(Command.RemovePair(pair.id)) }
@@ -292,13 +328,21 @@ class MainActivity : ComponentActivity() {
         val good = if (state.role == Role.BABY) state.micOk && state.listeners.isNotEmpty() else health == LinkHealth.OK
         BackHandler(onBack = wake)
         Box(Modifier.fillMaxSize().background(Color.Black).clickable(onClick = wake), contentAlignment = Alignment.Center) {
-            Text(stringResource(if (good) R.string.health_ok else if (state.role == Role.BABY) R.string.baby_nobody else R.string.health_waiting),
-                Modifier.offset((x * 160).dp, (y * 400).dp), color = if (good) Color(0xFF2E4A38) else Color(0xFF6B5320))
+            val color = if (good && state.problems.isEmpty()) Color(0xFF3A5E47) else Color(0xFF8A6A28)
+            Column(Modifier.offset((x * 120).dp, (y * 400).dp), Arrangement.spacedBy(6.dp), Alignment.CenterHorizontally) {
+                Symbol(if (good) R.drawable.ic_status else R.drawable.ic_warning, color, 44.dp)
+                Text(stringResource(if (good) R.string.health_ok else if (state.role == Role.BABY) R.string.baby_nobody else R.string.health_waiting), color = color,
+                    style = MaterialTheme.typography.titleLarge)
+                if (good) state.babies.forEach { b ->
+                    quietMinutes(b)?.let { Text((if (state.babies.size > 1) b.name + " · " else "") + stringResource(R.string.quiet_for) + " " + duration(it), color = color) }
+                }
+            }
         }
     }
 
     companion object {
-        const val ACTION_RESUME = "monster.hexe.schlummerfunk.RESUME"
+        /** Another name of this activity that only this app can use. */
+        const val RESUME = "monster.hexe.schlummerfunk.ui.ResumeActivity"
         private const val RELEASES = "https://github.com/close2/schlummerfunk/releases/latest"
 
         private fun newerVersion(): String? = try {
