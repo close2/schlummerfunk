@@ -126,9 +126,10 @@ class EndToEndTest {
 
     private fun tap(text: Int) {
         val label = context.getString(text)
-        val found = device.wait(Until.findObject(By.text(label)), 10_000)
+        // A card's title can have the same text as its button; the button comes last.
+        val found = device.wait(Until.findObjects(By.text(label)), 10_000)?.lastOrNull()
         assertNotNull("no \"$label\" on the screen", found)
-        found.click()
+        found!!.click()
     }
 
     @Before fun setUp() {

@@ -59,8 +59,12 @@ class Session(
     private val ctl = channel("ctl", 1, reliable = true)
     private val sequence = SignalSequence()
     private var closed = false
-    private var audioSender: RtpSender? = null
-    private var videoSender: RtpSender? = null
+    // Asking WebRTC for its transceivers disposes all objects it returned earlier, including those of addTransceiver.
+    // Therefore they are fetched only once and kept.
+    private var audio: RtpTransceiver? = null
+    private var video: RtpTransceiver? = null
+    private val audioSender: RtpSender? get() = audio?.sender
+    private val videoSender: RtpSender? get() = video?.sender
     private var remoteReady = false
     private val waiting = mutableListOf<IceCandidate>()
 
@@ -86,7 +90,7 @@ class Session(
             override fun onBufferedAmountChange(previous: Long) {}
             override fun onStateChange() {
                 val open = dc.state() == DataChannel.State.OPEN
-                run {
+                post {
                     if (label == "ctl") {
                         controlOpen = open
                         if (open) listener.onControlOpen(this@Session)
@@ -97,7 +101,7 @@ class Session(
             override fun onMessage(buffer: DataChannel.Buffer) {
                 if (buffer.data.remaining() > 16_384) return
                 val text = ByteArray(buffer.data.remaining()).also { buffer.data.get(it) }.decodeToString()
-                run {
+                post {
                     if (label == "live") Wire.decode(Live.serializer(), text)?.let { listener.onLive(this@Session, it) }
                     else Wire.decode(Ctl.serializer(), text)?.let { listener.onCtl(this@Session, it) }
                 }
@@ -106,7 +110,8 @@ class Session(
         return dc
     }
 
-    private fun run(block: () -> Unit) {
+    /** WebRTC calls back on its own threads. (Not named "run": in anonymous objects that would be Kotlin's own function.) */
+    private fun post(block: () -> Unit) {
         scope.launch { if (!closed) block() }
     }
 
@@ -122,18 +127,18 @@ class Session(
 
     // Baby phone
 
-    fun startAsBaby(peerSid: String, audio: AudioTrack) {
+    fun startAsBaby(peerSid: String, microphone: AudioTrack) {
         this.peerSid = peerSid
         val both = RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_RECV, listOf("baby"))
         val out = RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_ONLY, listOf("baby"))
-        audioSender = pc.addTransceiver(audio, both).sender
-        videoSender = pc.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO, out).sender
+        audio = pc.addTransceiver(microphone, both)
+        video = pc.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO, out)
         offer(false)
     }
 
     /** Null switches the picture off for this parent phone. */
     fun setVideo(track: VideoTrack?) {
-        videoSender?.setTrack(track, false)
+        if (!closed) videoSender?.setTrack(track, false)
     }
 
     fun offer(iceRestart: Boolean) {
@@ -176,8 +181,7 @@ class Session(
         }
     }
 
-    fun remoteAudio(): AudioTrack? =
-        pc.transceivers.firstOrNull { it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO }?.receiver?.track() as? AudioTrack
+    fun remoteAudio(): AudioTrack? = audio?.receiver?.track() as? AudioTrack
 
     // Parent phone
 
@@ -193,10 +197,12 @@ class Session(
         lastAnswer = null
         pc.setRemoteDescription(sdp("set offer") {
             remoteReady()
-            val audio = pc.transceivers.firstOrNull { it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO }
-            val video = pc.transceivers.firstOrNull { it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO }
-            audio?.direction = RtpTransceiver.RtpTransceiverDirection.SEND_RECV
-            audioSender = audio?.sender
+            if (audio == null) {
+                val all = pc.transceivers
+                audio = all.firstOrNull { it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO }
+                video = all.firstOrNull { it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO }
+                audio?.direction = RtpTransceiver.RtpTransceiverDirection.SEND_RECV
+            }
             pc.createAnswer(sdp("create answer") { description ->
                 pc.setLocalDescription(sdp("set answer") {
                     if (number != answeredOffer) return@sdp
@@ -210,7 +216,7 @@ class Session(
 
     /** The track exists only while the button is held, so the microphone is off otherwise. */
     fun setTalk(track: AudioTrack?) {
-        audioSender?.setTrack(track, false)
+        if (!closed) audioSender?.setTrack(track, false)
     }
 
     // Both
@@ -234,8 +240,8 @@ class Session(
     }
 
     private fun sdp(what: String, done: (SessionDescription?) -> Unit) = object : SdpObserver {
-        override fun onCreateSuccess(description: SessionDescription) = run { done(description) }
-        override fun onSetSuccess() = run { done(null) }
+        override fun onCreateSuccess(description: SessionDescription) = post { done(description) }
+        override fun onSetSuccess() = post { done(null) }
         override fun onCreateFailure(error: String?) = Diag.log("$what: $error")
         override fun onSetFailure(error: String?) = Diag.log("$what: $error")
     }
@@ -248,7 +254,7 @@ class Session(
         sendCandidate(IceCandidate("0", 0, "candidate:7361 1 udp 1677729535 $address $port typ srflx raddr 0.0.0.0 rport 0"))
 
     fun stats(done: (Stats) -> Unit) {
-        if (!closed) pc.getStats { report -> run { done(read(report)) } }
+        if (!closed) pc.getStats { report -> post { done(read(report)) } }
     }
 
     private fun read(report: RTCStatsReport): Stats {
@@ -287,13 +293,13 @@ class Session(
         pc.dispose()
     }
 
-    override fun onConnectionChange(state: PeerConnection.PeerConnectionState) = run {
+    override fun onConnectionChange(state: PeerConnection.PeerConnectionState) = post {
         Diag.log("session ${sid.take(4)}: $state")
         connected = state == PeerConnection.PeerConnectionState.CONNECTED
         listener.onState(this, connected, state == PeerConnection.PeerConnectionState.FAILED)
     }
 
-    override fun onIceCandidate(candidate: IceCandidate) = run {
+    override fun onIceCandidate(candidate: IceCandidate) = post {
         sendCandidate(candidate)
         val parts = candidate.sdp.split(' ')
         // candidate:<foundation> <component> udp <priority> <address> <port> typ host
