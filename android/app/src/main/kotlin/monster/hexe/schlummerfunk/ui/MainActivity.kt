@@ -232,7 +232,7 @@ class MainActivity : ComponentActivity() {
             val problems = checks(this, state).filter { !it.ok && it.title != R.string.check_connection }
             if (pairs.isNotEmpty()) Button({ if (problems.any { it.required && it.permission == null }) go(Screen.CHECK) else start(true) },
                 Modifier.fillMaxWidth().heightIn(min = 72.dp)) { Text(stringResource(R.string.start), style = MaterialTheme.typography.titleLarge) }
-            problems.forEach { Small("! " + stringResource(it.title), if (it.required) Bad else Warn) }
+            problems.forEach { Small(stringResource(R.string.check_missing, stringResource(it.title)), if (it.required) Bad else Warn) }
         }
         OutlinedButton({ go(Screen.CHECK) }, Modifier.fillMaxWidth()) { Text(stringResource(R.string.check)) }
         Section(stringResource(R.string.pairs)) {

@@ -196,7 +196,12 @@ class EndToEndTest {
     }
 
     /** Needs root, which emulator images without Play Store offer. */
-    private fun firewall(rule: String) = device.executeShellCommand("su 0 iptables $rule")
+    private fun firewall(rule: String) {
+        // The phones may well find each other over IPv6.
+        for (tool in listOf("iptables", "ip6tables")) device.executeShellCommand("su 0 $tool -w 5 $rule")
+        val rules = listOf("iptables", "ip6tables").map { device.executeShellCommand("su 0 $it -w 5 -S INPUT") }
+        if (rule.startsWith("-I")) assertTrue("firewall does not work: $rules", rules.all { "DROP" in it })
+    }
 
     @Test fun badNetwork() {
         assumeTrue("no root", device.executeShellCommand("su 0 id").contains("uid=0"))
@@ -254,10 +259,16 @@ class EndToEndTest {
         assertEquals("both know the same pair", pair!!.id, client.state.value.pairs.single().id)
         tap(R.string.ok)
         screenshot("4-home")
+        tap(R.string.check)
+        screenshot("4a-check")
+        device.pressBack()
+        tap(R.string.settings)
+        screenshot("4b-settings")
+        device.pressBack()
         tap(R.string.start)
         eventually("service runs") { client.state.value.running }
         parent.on { parent.pairing!!.close() }
-        parent.start(pair!!)
+        parent.start(pair)
         eventually("connected to the service") { parent.state().babies.single().health == LinkHealth.OK }
         eventually("shown") { client.state.value.listeners.size == 1 }
         screenshot("5-baby-running")
@@ -267,6 +278,7 @@ class EndToEndTest {
     }
 
     @Test fun parentPhoneWithUserInterface() {
+        MonitorService.cameraReady = true // for the other phone
         val baby = Phone(Role.BABY, "baby")
         val port = baby.on { baby.signaling.listen(0) }
         var pair: StoredPair? = null

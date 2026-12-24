@@ -149,6 +149,7 @@
     <string name="check_notifications">Benachrichtigungen erlaubt</string>
     <string name="check_notifications_text">Ohne sie kann kein Alarm erscheinen.</string>
     <string name="check_camera">Kamera erlaubt</string>
+    <string name="check_missing">Fehlt noch: %s</string>
     <string name="check_battery">Keine Akku-Optimierung</string>
     <string name="check_battery_text">In der Liste „Alle Apps“ wählen, dann schlummerfunk, dann „Nicht optimieren“.</string>
     <string name="check_saver">Energiesparmodus ist aus</string>

@@ -150,6 +150,7 @@
     <string name="check_notifications">Notifications allowed</string>
     <string name="check_notifications_text">Without them no alarm can appear.</string>
     <string name="check_camera">Camera allowed</string>
+    <string name="check_missing">Missing: %s</string>
     <string name="check_battery">No battery optimisation</string>
     <string name="check_battery_text">Choose “All apps” in the list, then schlummerfunk, then “Not optimised”.</string>
     <string name="check_saver">Battery saver is off</string>
