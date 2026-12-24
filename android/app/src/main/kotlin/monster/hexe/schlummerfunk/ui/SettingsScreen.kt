@@ -1,0 +1,141 @@
+package monster.hexe.schlummerfunk.ui
+
+import android.content.Intent
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.core.content.FileProvider
+import java.io.File
+import java.text.DateFormat
+import java.util.Date
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import monster.hexe.schlummerfunk.R
+import monster.hexe.schlummerfunk.common.Command
+import monster.hexe.schlummerfunk.common.LogEntry
+import monster.hexe.schlummerfunk.common.LogKind
+import monster.hexe.schlummerfunk.common.Playback
+import monster.hexe.schlummerfunk.common.Settings
+import monster.hexe.schlummerfunk.common.UiState
+import monster.hexe.schlummerfunk.protocol.Role
+import monster.hexe.schlummerfunk.protocol.isServerUrl
+
+/** Saves while typing, with a short pause, and only valid values. */
+@Composable
+private fun Field(title: String, value: String, text: String? = null, valid: (String) -> Boolean = { true }, error: String = "", save: (String) -> Unit) {
+    var typed by remember { mutableStateOf(value) }
+    LaunchedEffect(typed) { delay(600); if (typed != value && valid(typed.trim())) save(typed.trim()) }
+    OutlinedTextField(typed, { typed = it.take(300) }, Modifier.fillMaxWidth(), label = { Text(title) }, singleLine = true, isError = !valid(typed.trim()),
+        supportingText = { Text(if (valid(typed.trim())) text.orEmpty() else error) })
+}
+
+@Composable
+fun SettingsScreen(state: UiState, client: Client) {
+    val s = state.settings
+    fun save(new: Settings) = client.send(Command.Save(new))
+    val context = LocalContext.current
+    if (state.role == Role.PARENT) {
+        Section(stringResource(R.string.playback)) {
+            Choice(listOf(Playback.CONTINUOUS to stringResource(R.string.playback_continuous), Playback.NOISE to stringResource(R.string.playback_noise),
+                Playback.ALERTS to stringResource(R.string.playback_alerts)), s.playback) { save(s.copy(playback = it)) }
+            val sensitivity = stringResource(R.string.sensitivity)
+            Slide({ "$sensitivity: $it" }, s.sensitivity, 0..100, 5) { save(s.copy(sensitivity = it)) }
+            Slide({ stringResource(R.string.gain, it) }, s.gainPercent, 50..800, 50) { save(s.copy(gainPercent = it)) }
+            Toggle(stringResource(R.string.noise_alert), s.noiseAlert || s.playback == Playback.ALERTS, enabled = s.playback != Playback.ALERTS) { save(s.copy(noiseAlert = it)) }
+        }
+        Section(stringResource(R.string.set_alarms)) {
+            Slide({ stringResource(R.string.warn_after, it) }, s.warnSeconds, 5..60, 5) { save(s.copy(warnSeconds = it)) }
+            Slide({ stringResource(R.string.alarm_after, it) }, s.alarmSeconds, 15..300, 15) { save(s.copy(alarmSeconds = it)) }
+            Toggle(stringResource(R.string.watchdog), s.watchdog) { save(s.copy(watchdog = it)) }
+            Toggle(stringResource(R.string.force_speaker), s.forceSpeaker, stringResource(R.string.force_speaker_text)) { save(s.copy(forceSpeaker = it)) }
+        }
+    }
+    Section {
+        Toggle(stringResource(R.string.night_screen), s.nightScreen, stringResource(R.string.night_screen_text)) { save(s.copy(nightScreen = it)) }
+        if (state.role == Role.BABY) {
+            Toggle(stringResource(R.string.allow_video), s.allowVideo) { save(s.copy(allowVideo = it)) }
+            val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                if (uri != null) {
+                    context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    val name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                        ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "?"
+                    save(s.copy(soundFile = uri.toString(), soundFileName = name))
+                }
+            }
+            Text(stringResource(R.string.sound_file_set, s.soundFileName.ifEmpty { stringResource(R.string.sound_file_none) }))
+            TextButton({ pick.launch(arrayOf("audio/*")) }) { Text(stringResource(R.string.choose)) }
+        }
+        Toggle(stringResource(R.string.check_updates), s.checkUpdates) { save(s.copy(checkUpdates = it)) }
+        Field(stringResource(R.string.device_name), s.deviceName, valid = { it.isNotEmpty() }) { save(s.copy(deviceName = it.take(40))) }
+    }
+    Section(stringResource(R.string.network)) {
+        Toggle(stringResource(R.string.force_wifi), s.forceWifi, stringResource(R.string.force_wifi_text)) { save(s.copy(forceWifi = it)) }
+        if (state.role == Role.BABY) {
+            Toggle(stringResource(R.string.open_ports), s.openPorts, stringResource(R.string.open_ports_text)) { save(s.copy(openPorts = it)) }
+            Field(stringResource(R.string.server), s.server, stringResource(R.string.server_text), ::isServerUrl, stringResource(R.string.server_invalid)) { save(s.copy(server = it)) }
+            Field(stringResource(R.string.relay_key), s.relayKey, stringResource(R.string.relay_key_text)) { save(s.copy(relayKey = it)) }
+        }
+    }
+    Section {
+        TextButton({
+            val dir = File(context.filesDir, "report")
+            val files = listOf("report-old.txt", "report.txt").map { File(dir, it) }.filter { it.exists() }
+            val uris = ArrayList(files.map { FileProvider.getUriForFile(context, context.packageName + ".files", it) })
+            context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND_MULTIPLE).setType("text/plain")
+                .putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), null))
+        }) { Text(stringResource(R.string.report)) }
+        Small(stringResource(R.string.report_text))
+        Small("schlummerfunk " + monster.hexe.schlummerfunk.BuildConfig.VERSION_NAME)
+    }
+}
+
+fun logText(kind: LogKind): Int = when (kind) {
+    LogKind.STARTED -> R.string.log_started
+    LogKind.STOPPED -> R.string.log_stopped
+    LogKind.CONNECTED -> R.string.log_connected
+    LogKind.LOST -> R.string.log_lost
+    LogKind.RESTORED -> R.string.log_restored
+    LogKind.NOISE -> R.string.log_noise
+    LogKind.MOTION -> R.string.log_motion
+    LogKind.MIC_FAILED -> R.string.log_mic_failed
+    LogKind.BABY_BATTERY -> R.string.log_baby_battery
+    LogKind.PARENT_BATTERY -> R.string.log_parent_battery
+    LogKind.UNPLUGGED -> R.string.log_unplugged
+    LogKind.HOT -> R.string.log_hot
+    LogKind.WATCHDOG -> R.string.log_watchdog
+    LogKind.LISTENING -> R.string.log_listening
+    LogKind.LEFT -> R.string.log_left
+    LogKind.WATCHING -> R.string.log_watching
+    LogKind.VIDEO_OFF -> R.string.log_video_off
+    LogKind.TALK -> R.string.log_talk
+    LogKind.PAIRED -> R.string.log_paired
+}
+
+@Composable
+fun LogScreen(client: Client) {
+    var entries by remember { mutableStateOf<List<LogEntry>>(emptyList()) }
+    LaunchedEffect(Unit) { while (true) { entries = withContext(Dispatchers.IO) { client.log() }; delay(5000) } }
+    val format = remember { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.MEDIUM) }
+    Section {
+        if (entries.isEmpty()) Text(stringResource(R.string.log_empty))
+        entries.forEach { e ->
+            val bad = e.kind in setOf(LogKind.LOST, LogKind.MIC_FAILED, LogKind.WATCHDOG, LogKind.HOT)
+            Text(stringResource(logText(e.kind)) + if (e.who.isEmpty()) "" else " · ${e.who}", color = if (bad) Bad else androidx.compose.ui.graphics.Color.Unspecified)
+            Small(format.format(Date(e.time)))
+        }
+    }
+}

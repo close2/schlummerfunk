@@ -1,0 +1,129 @@
+package monster.hexe.schlummerfunk.monitor
+
+import java.net.InetSocketAddress
+import monster.hexe.schlummerfunk.common.PairingPhase
+import monster.hexe.schlummerfunk.common.PairingState
+import monster.hexe.schlummerfunk.common.Settings
+import monster.hexe.schlummerfunk.protocol.Crypto
+import monster.hexe.schlummerfunk.protocol.Invite
+import monster.hexe.schlummerfunk.protocol.PROTOCOL_MIN_VERSION
+import monster.hexe.schlummerfunk.protocol.PROTOCOL_VERSION
+import monster.hexe.schlummerfunk.protocol.PairKeys
+import monster.hexe.schlummerfunk.protocol.PairingExchange
+import monster.hexe.schlummerfunk.protocol.Role
+import monster.hexe.schlummerfunk.protocol.Signal
+import monster.hexe.schlummerfunk.protocol.SignalSequence
+import monster.hexe.schlummerfunk.protocol.Signaling
+import monster.hexe.schlummerfunk.protocol.parseHostPort
+import monster.hexe.schlummerfunk.protocol.toBase64
+import monster.hexe.schlummerfunk.protocol.toHex
+
+/** Exchanges the permanent key between two phones, see PROTOCOL.md. Time is wall clock time, because the code has an expiry date. */
+class Pairing private constructor(
+    private val role: Role,
+    private val invite: Invite,
+    private val signaling: Signaling,
+    private val settings: Settings,
+    private val onPaired: (StoredPair) -> Unit,
+) {
+    private val exchange = PairingExchange(invite.secret)
+    private val sequence = SignalSequence()
+    private val sid = Crypto.randomId()
+    private var peerKey: String? = null
+    private var reply: Signal? = null
+    private var ticks = 0
+    private val startedAt = System.currentTimeMillis()
+
+    var state = PairingState(if (role == Role.BABY) PairingPhase.SHOW_CODE else PairingPhase.SEARCHING,
+        code = if (role == Role.BABY) invite.encode() else "", peerName = invite.name)
+        private set
+
+    private fun signal(kind: String) = Signal(kind, PROTOCOL_VERSION, PROTOCOL_MIN_VERSION, sid, name = settings.deviceName, pub = exchange.publicKey)
+    private fun send(signal: Signal) = signaling.send(ID, sequence.number(signal))
+
+    fun onReachable() {
+        if (role == Role.PARENT && state.phase == PairingPhase.SEARCHING) {
+            state = state.copy(phase = PairingPhase.WAIT_CONFIRM)
+            send(signal(Signal.PAIR_REQUEST))
+        }
+    }
+
+    fun onSignal(signal: Signal) {
+        when (signal.k) {
+            Signal.PAIR_REQUEST -> if (role == Role.BABY) {
+                val key = signal.pub ?: return
+                if (peerKey == key) reply?.let(::send) // our answer was lost
+                else if (peerKey == null && state.phase == PairingPhase.SHOW_CODE) {
+                    if (!signal.compatible) { finish(PairingPhase.OUTDATED); return }
+                    peerKey = key
+                    state = state.copy(phase = PairingPhase.CONFIRM, peerName = clean(signal.name))
+                }
+            }
+            Signal.PAIR_OK -> if (role == Role.PARENT && !finished) {
+                if (!signal.compatible) finish(PairingPhase.OUTDATED)
+                else save(signal.pub ?: return, clean(signal.name))
+            }
+            Signal.PAIR_NO -> if (role == Role.PARENT && !finished) finish(PairingPhase.REFUSED)
+        }
+    }
+
+    /** The user of the baby phone has decided. */
+    fun answer(accept: Boolean) {
+        if (state.phase != PairingPhase.CONFIRM) return
+        reply = signal(if (accept) Signal.PAIR_OK else Signal.PAIR_NO).also(::send)
+        if (accept) save(peerKey!!, state.peerName) else finish(PairingPhase.REFUSED)
+    }
+
+    private fun save(publicKey: String, name: String) {
+        val key = exchange.pairKey(publicKey) ?: return finish(PairingPhase.INVALID)
+        onPaired(StoredPair(Crypto.hkdf(key, "sf1 pair-id").copyOf(8).toHex(), name, role, key.toBase64(), invite.server,
+            invite.relayKey.orEmpty(), if (role == Role.PARENT) invite.lan.take(8) else emptyList()))
+        finish(PairingPhase.DONE)
+    }
+
+    private fun finish(phase: PairingPhase) {
+        state = state.copy(phase = phase, code = "")
+    }
+
+    private val finished get() = state.phase !in setOf(PairingPhase.SHOW_CODE, PairingPhase.CONFIRM, PairingPhase.SEARCHING, PairingPhase.WAIT_CONFIRM)
+
+    /** Twice per second. */
+    fun tick() {
+        if (finished) return
+        val now = System.currentTimeMillis()
+        when (state.phase) {
+            PairingPhase.SHOW_CODE -> if (now / 1000 > invite.exp) finish(PairingPhase.EXPIRED)
+            PairingPhase.SEARCHING, PairingPhase.WAIT_CONFIRM -> {
+                if (now - startedAt > (Invite.LIFETIME_SECONDS + 60) * 1000) finish(PairingPhase.EXPIRED)
+                else if (++ticks % 4 == 0) {
+                    signaling.connectLan()
+                    send(signal(Signal.PAIR_REQUEST))
+                }
+            }
+            else -> {}
+        }
+    }
+
+    fun close() = signaling.remove(ID)
+
+    companion object {
+        /** Identifies the pairing among the peers of [Signaling]. */
+        const val ID = "pairing"
+
+        private fun clean(name: String?) = name.orEmpty().filter { !it.isISOControl() }.trim().take(40).ifEmpty { "?" }
+
+        fun asBaby(signaling: Signaling, settings: Settings, addresses: List<String>, port: Int, onPaired: (StoredPair) -> Unit): Pairing {
+            val invite = Invite.create(settings.deviceName, settings.server, settings.relayKey.ifEmpty { null },
+                addresses.map { "$it:$port" }, System.currentTimeMillis() / 1000)
+            signaling.add(ID, PairKeys(invite.secret), invite.server, invite.relayKey)
+            return Pairing(Role.BABY, invite, signaling, settings, onPaired)
+        }
+
+        fun asParent(signaling: Signaling, settings: Settings, invite: Invite, onPaired: (StoredPair) -> Unit): Pairing {
+            val pairing = Pairing(Role.PARENT, invite, signaling, settings, onPaired)
+            val lan: List<InetSocketAddress> = invite.lan.take(8).mapNotNull(::parseHostPort)
+            signaling.add(ID, PairKeys(invite.secret), invite.server, invite.relayKey, lan)
+            return pairing
+        }
+    }
+}

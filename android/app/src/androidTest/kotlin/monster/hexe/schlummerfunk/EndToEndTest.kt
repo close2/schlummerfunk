@@ -1,0 +1,256 @@
+package monster.hexe.schlummerfunk
+
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.SystemClock
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.Until
+import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.android.asCoroutineDispatcher
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import monster.hexe.schlummerfunk.common.Command
+import monster.hexe.schlummerfunk.common.PairingPhase
+import monster.hexe.schlummerfunk.common.Route
+import monster.hexe.schlummerfunk.common.UiState
+import monster.hexe.schlummerfunk.connection.LanAddress
+import monster.hexe.schlummerfunk.monitor.BabyMonitor
+import monster.hexe.schlummerfunk.monitor.EventLog
+import monster.hexe.schlummerfunk.monitor.Monitor
+import monster.hexe.schlummerfunk.monitor.MonitorService
+import monster.hexe.schlummerfunk.monitor.Networks
+import monster.hexe.schlummerfunk.monitor.Pairing
+import monster.hexe.schlummerfunk.monitor.ParentMonitor
+import monster.hexe.schlummerfunk.monitor.Store
+import monster.hexe.schlummerfunk.monitor.StoredPair
+import monster.hexe.schlummerfunk.protocol.AlarmReason
+import monster.hexe.schlummerfunk.protocol.Crypto
+import monster.hexe.schlummerfunk.protocol.Invite
+import monster.hexe.schlummerfunk.protocol.LinkHealth
+import monster.hexe.schlummerfunk.protocol.PairKeys
+import monster.hexe.schlummerfunk.protocol.Role
+import monster.hexe.schlummerfunk.protocol.Signal
+import monster.hexe.schlummerfunk.protocol.Signaling
+import monster.hexe.schlummerfunk.protocol.Want
+import monster.hexe.schlummerfunk.protocol.parseHostPort
+import monster.hexe.schlummerfunk.protocol.toBase64
+import monster.hexe.schlummerfunk.ui.Client
+import monster.hexe.schlummerfunk.ui.MainActivity
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/** Two "phones" on one device: real WebRTC, sockets, microphone and camera; nothing is mocked. */
+@RunWith(AndroidJUnit4::class)
+class EndToEndTest {
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val context: Context = instrumentation.targetContext
+    private val device = UiDevice.getInstance(instrumentation)
+    private val phones = mutableListOf<Phone>()
+    private lateinit var client: Client
+
+    /** The other phone, without service and user interface. */
+    private inner class Phone(val role: Role, val name: String) : Signaling.Listener {
+        val thread = HandlerThread(name).apply { start() }
+        val scope = CoroutineScope(Handler(thread.looper).asCoroutineDispatcher())
+        val store = on { Store(context, "$name.bin").apply { update { it.copy(role = role, settings = it.settings.copy(deviceName = name, server = "", warnSeconds = 5, alarmSeconds = 15)) } } }
+        val signaling = on { Signaling(scope, role, this@Phone) }
+        var monitor: Monitor? = null
+        var pairing: Pairing? = null
+
+        init {
+            phones += this
+            scope.launch {
+                var n = 0
+                while (true) {
+                    delay(250)
+                    (monitor as? BabyMonitor)?.sendLevel()
+                    if (++n % 2 == 0) { monitor?.tick(SystemClock.elapsedRealtime()); pairing?.tick() }
+                    if (n % 8 == 0) signaling.connectLan()
+                }
+            }
+        }
+
+        fun <T> on(block: () -> T): T = runBlocking { withContext(scope.coroutineContext) { block() } }
+        fun state(): UiState = on { monitor!!.fill(UiState()) }
+        val log = EventLog(context)
+
+        fun start(pair: StoredPair) = on {
+            store.update { it.copy(pairs = listOf(pair)) }
+            val m = if (role == Role.BABY) BabyMonitor(context, scope, store, signaling, Networks(context, scope) {}, log) {}
+                else ParentMonitor(context, scope, store, signaling, log) {}
+            monitor = m
+            m.start()
+            signaling.add(pair.id, PairKeys(java.util.Base64.getDecoder().decode(pair.key)), "", null, pair.lan.mapNotNull(::parseHostPort))
+        }
+
+        fun stop() = on { monitor?.stop(); monitor = null }
+        override fun onSignal(id: String, signal: Signal) { if (id == Pairing.ID) pairing?.onSignal(signal) else monitor?.onSignal(id, signal) }
+        override fun onReachable(id: String) { if (id == Pairing.ID) pairing?.onReachable() else monitor?.onReachable(id) }
+        override fun onStateChanged() {}
+        override fun onServerError(url: String, code: String) {}
+    }
+
+    private fun eventually(what: String, seconds: Int = 30, check: () -> Boolean) {
+        val end = SystemClock.elapsedRealtime() + seconds * 1000
+        while (!check()) {
+            if (SystemClock.elapsedRealtime() > end) {
+                screenshot("failed")
+                throw AssertionError("timeout: $what; service: ${client.state.value}; others: ${phones.filter { it.monitor != null }.map { it.state() }}")
+            }
+            Thread.sleep(100)
+        }
+    }
+
+    private fun screenshot(name: String) {
+        Thread.sleep(700)
+        val dir = File(context.getExternalFilesDir(null), "screenshots").apply { mkdirs() }
+        instrumentation.uiAutomation.takeScreenshot()?.let { b -> File(dir, "$name.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 90, it) } }
+    }
+
+    private fun tap(text: Int) {
+        val label = context.getString(text)
+        val found = device.wait(Until.findObject(By.text(label)), 10_000)
+        assertNotNull("no \"$label\" on the screen", found)
+        found.click()
+    }
+
+    @Before fun setUp() {
+        for (p in listOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA, Manifest.permission.POST_NOTIFICATIONS)) try {
+            instrumentation.uiAutomation.grantRuntimePermission(context.packageName, p)
+        } catch (_: SecurityException) { } // does not exist in older versions
+        device.wakeUp()
+        device.executeShellCommand("wm dismiss-keyguard")
+        client = Client(context)
+        instrumentation.runOnMainSync { client.bind() }
+        eventually("service answers") { client.state.value.loaded }
+        client.state.value.pairs.forEach { client.send(Command.RemovePair(it.id)) }
+        client.send(Command.SetRole(null))
+        client.send(Command.Save(client.state.value.settings.copy(server = "", checkUpdates = false, nightScreen = false, warnSeconds = 5, alarmSeconds = 15)))
+        eventually("clean") { client.state.value.run { pairs.isEmpty() && role == null && settings.alarmSeconds == 15 } }
+        context.startActivity(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+    }
+
+    @After fun tearDown() {
+        client.send(Command.Stop)
+        eventually("service stops") { !client.state.value.running }
+        phones.forEach { it.stop(); it.on { it.signaling.close() }; it.scope.cancel(); it.thread.quitSafely() }
+        instrumentation.runOnMainSync { client.unbind() }
+    }
+
+    @Test fun connectionVideoAlarmAndRecovery() {
+        MonitorService.cameraReady = true
+        val baby = Phone(Role.BABY, "baby")
+        val parent = Phone(Role.PARENT, "parent")
+        val port = baby.on { baby.signaling.listen(0) }
+        val key = Crypto.randomBytes(32).toBase64()
+        val babyPair = StoredPair("p", "Parent", Role.BABY, key, "")
+        val parentPair = StoredPair("p", "Baby", Role.PARENT, key, "", lan = listOf("127.0.0.1:$port"))
+        baby.start(babyPair)
+        parent.start(parentPair)
+        fun seen() = parent.state().babies.single()
+        eventually("connected") { seen().health == LinkHealth.OK }
+        eventually("route") { seen().route == Route.LOCAL }
+        eventually("listener is shown on the baby phone") { baby.state().listeners.singleOrNull()?.name == "Parent" }
+        eventually("battery is reported") { seen().battery != null }
+
+        eventually("video allowed") { seen().videoAllowed }
+        parent.on { (parent.monitor as ParentMonitor).setWant("p", Want(video = true, boost = true)) }
+        eventually("picture arrives") { seen().videoWidth > 0 }
+        assertTrue(baby.state().cameraOn)
+        parent.on { (parent.monitor as ParentMonitor).setWant("p", Want()) }
+        eventually("camera goes off") { !baby.state().cameraOn }
+
+        parent.on { (parent.monitor as ParentMonitor).talk("p", true) }
+        eventually("baby phone plays the parent") { baby.state().listeners.single().talking }
+        parent.on { (parent.monitor as ParentMonitor).talk("p", false) }
+        eventually("talking ends") { !baby.state().listeners.single().talking }
+
+        parent.on { (parent.monitor as ParentMonitor).sound("p", true, "pink", 10, 0) }
+        eventually("sound plays") { baby.state().soundOn }
+
+        baby.stop()
+        val lost = SystemClock.elapsedRealtime()
+        eventually("alarm") { parent.state().run { ringing && problems.any { it.reason == AlarmReason.CONNECTION } } }
+        val took = SystemClock.elapsedRealtime() - lost
+        assertTrue("alarm after $took ms", took in 11_000..20_000)
+        baby.start(babyPair)
+        eventually("recovers by itself") { parent.state().run { !ringing || problems.none { it.reason == AlarmReason.CONNECTION } } && seen().health == LinkHealth.OK }
+    }
+
+    @Test fun babyPhoneWithUserInterface() {
+        device.wait(Until.hasObject(By.text(context.getString(R.string.welcome))), 10_000)
+        screenshot("1-welcome")
+        tap(R.string.role_baby)
+        tap(R.string.pair_add_parent)
+        eventually("code") { client.state.value.pairing?.phase == PairingPhase.SHOW_CODE }
+        screenshot("2-code")
+        val parent = Phone(Role.PARENT, "parent")
+        var pair: StoredPair? = null
+        val invite = Invite.decode(client.state.value.pairing!!.code)!!
+        assertTrue("addresses in the code: ${invite.lan}", invite.lan.isNotEmpty() && LanAddress.own().isNotEmpty())
+        parent.on { parent.pairing = Pairing.asParent(parent.signaling, parent.store.data.settings, invite) { pair = it } }
+        eventually("question on the baby phone") { client.state.value.pairing?.phase == PairingPhase.CONFIRM }
+        screenshot("3-confirm")
+        tap(R.string.allow)
+        eventually("both paired") { pair != null && client.state.value.pairs.size == 1 }
+        assertEquals("both know the same pair", pair.id, client.state.value.pairs.single().id)
+        tap(R.string.ok)
+        screenshot("4-home")
+        tap(R.string.start)
+        eventually("service runs") { client.state.value.running }
+        parent.on { parent.pairing!!.close() }
+        parent.start(pair!!)
+        eventually("connected to the service") { parent.state().babies.single().health == LinkHealth.OK }
+        eventually("shown") { client.state.value.listeners.size == 1 }
+        screenshot("5-baby-running")
+        device.pressHome()
+        SystemClock.sleep(8000)
+        assertEquals("continues in the background", LinkHealth.OK, parent.state().babies.single().health)
+    }
+
+    @Test fun parentPhoneWithUserInterface() {
+        val baby = Phone(Role.BABY, "baby")
+        val port = baby.on { baby.signaling.listen(0) }
+        var pair: StoredPair? = null
+        baby.on { baby.pairing = Pairing.asBaby(baby.signaling, baby.store.data.settings, listOf("127.0.0.1"), port) { pair = it } }
+        val code = baby.on { baby.pairing!!.state.code }
+        tap(R.string.role_parent)
+        eventually("role") { client.state.value.role == Role.PARENT }
+        client.send(Command.JoinInvite(code))
+        eventually("question") { baby.on { baby.pairing!!.state.phase } == PairingPhase.CONFIRM }
+        baby.on { baby.pairing!!.answer(true) }
+        eventually("paired") { pair != null && client.state.value.pairs.size == 1 }
+        client.send(Command.EndPairing)
+        baby.start(pair!!)
+        tap(R.string.start)
+        eventually("connected") { client.state.value.babies.singleOrNull()?.health == LinkHealth.OK }
+        screenshot("6-parent-running")
+        tap(R.string.video)
+        eventually("video") { client.state.value.babies.single().videoWidth > 0 || !client.state.value.babies.single().videoAllowed }
+        SystemClock.sleep(2000)
+        screenshot("7-video")
+        baby.stop()
+        eventually("alarm") { client.state.value.ringing }
+        SystemClock.sleep(1500)
+        screenshot("8-alarm")
+        client.send(Command.Silence)
+        eventually("silenced") { !client.state.value.ringing }
+        assertTrue("the problem is still shown", client.state.value.problems.isNotEmpty())
+    }
+}

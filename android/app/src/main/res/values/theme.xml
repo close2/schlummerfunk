@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="night">#1B2140</color>
+    <style name="Theme.Schlummerfunk" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#101428</item>
+    </style>
+</resources>

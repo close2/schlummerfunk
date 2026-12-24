@@ -6,4 +6,4 @@ dependencyResolutionManagement {
     repositories { google(); mavenCentral() }
 }
 rootProject.name = "schlummerfunk"
-include(":protocol")
+include(":protocol", ":app")

@@ -1,0 +1,130 @@
+package monster.hexe.schlummerfunk.common
+
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import monster.hexe.schlummerfunk.protocol.AlarmReason
+import monster.hexe.schlummerfunk.protocol.LinkHealth
+import monster.hexe.schlummerfunk.protocol.Role
+import monster.hexe.schlummerfunk.protocol.Want
+
+const val DEFAULT_SERVER = "wss://schlummerfunk.hexe.monster"
+
+/** Used between the two processes and for storage. */
+val AppJson = Json { ignoreUnknownKeys = true; encodeDefaults = true; coerceInputValues = true }
+
+@Serializable
+enum class Playback { CONTINUOUS, NOISE, ALERTS }
+
+@Serializable
+data class Settings(
+    val deviceName: String = "",
+    val server: String = DEFAULT_SERVER,
+    val relayKey: String = "",
+    // Parent phone
+    val playback: Playback = Playback.CONTINUOUS,
+    val sensitivity: Int = 50,
+    val gainPercent: Int = 100,
+    val noiseAlert: Boolean = false,
+    val warnSeconds: Int = 10,
+    val alarmSeconds: Int = 30,
+    val watchdog: Boolean = true,
+    val forceSpeaker: Boolean = true,
+    // Baby phone
+    val allowVideo: Boolean = true,
+    val soundFile: String = "",
+    val soundFileName: String = "",
+    // Both
+    val nightScreen: Boolean = true,
+    val forceWifi: Boolean = false,
+    val openPorts: Boolean = false,
+    val checkUpdates: Boolean = true,
+)
+
+@Serializable
+enum class Route { NONE, LOCAL, DIRECT, RELAY }
+
+@Serializable
+data class PairInfo(val id: String, val name: String, val role: Role, val server: String, val hasRelayKey: Boolean, val want: Want)
+
+/** What the parent phone knows about one baby phone. */
+@Serializable
+data class BabyState(
+    val id: String,
+    val name: String,
+    val health: LinkHealth = LinkHealth.WAITING,
+    val secondsSilent: Int = 0,
+    val route: Route = Route.NONE,
+    val level: Float = -96f,
+    val noisy: Boolean = false,
+    val battery: Int? = null,
+    val charging: Boolean? = null,
+    val micOk: Boolean = true,
+    val stopped: Boolean = false,
+    val outdated: Boolean = false,
+    val videoAllowed: Boolean = false,
+    val videoOn: Boolean = false,
+    val videoWidth: Int = 0,
+    val videoHeight: Int = 0,
+    val soundOn: Boolean = false,
+    val hasSoundFile: Boolean = false,
+    val talking: Boolean = false,
+)
+
+/** What the baby phone knows about one parent phone. */
+@Serializable
+data class ListenerState(val id: String, val name: String, val route: Route, val watching: Boolean, val talking: Boolean)
+
+@Serializable
+enum class PairingPhase { SHOW_CODE, CONFIRM, SEARCHING, WAIT_CONFIRM, DONE, REFUSED, EXPIRED, INVALID, OUTDATED, FULL }
+
+@Serializable
+data class PairingState(val phase: PairingPhase, val code: String = "", val peerName: String = "")
+
+@Serializable
+data class Ringing(val source: String, val reason: AlarmReason)
+
+@Serializable
+data class UiState(
+    val loaded: Boolean = false,
+    val role: Role? = null,
+    val running: Boolean = false,
+    val settings: Settings = Settings(),
+    val pairs: List<PairInfo> = emptyList(),
+    val babies: List<BabyState> = emptyList(),
+    val listeners: List<ListenerState> = emptyList(),
+    val pairing: PairingState? = null,
+    val problems: List<Ringing> = emptyList(),
+    val ringing: Boolean = false,
+    val micLevel: Float? = null,
+    val micOk: Boolean = true,
+    val serverConnected: Boolean? = null,
+    val relayAvailable: Boolean = false,
+    val relayKeyRejected: Boolean = false,
+    val cameraOn: Boolean = false,
+    val soundOn: Boolean = false,
+    val hot: Boolean = false,
+)
+
+@Serializable
+sealed interface Command {
+    @Serializable data class SetRole(val role: Role?) : Command
+    @Serializable data object Stop : Command
+    @Serializable data object Silence : Command
+    @Serializable data class Save(val settings: Settings) : Command
+    @Serializable data object CreateInvite : Command
+    @Serializable data class AnswerPairing(val accept: Boolean) : Command
+    @Serializable data class JoinInvite(val code: String) : Command
+    @Serializable data object EndPairing : Command
+    @Serializable data class RemovePair(val id: String) : Command
+    @Serializable data class RenamePair(val id: String, val name: String) : Command
+    @Serializable data class SetWant(val id: String, val want: Want) : Command
+    @Serializable data class Talk(val id: String, val on: Boolean) : Command
+    @Serializable data class Sound(val id: String, val on: Boolean, val name: String, val volume: Int, val minutes: Int) : Command
+    @Serializable data class TestAlarm(val on: Boolean) : Command
+}
+
+@Serializable
+enum class LogKind { STARTED, STOPPED, CONNECTED, LOST, RESTORED, NOISE, MOTION, MIC_FAILED, BABY_BATTERY, PARENT_BATTERY, UNPLUGGED, HOT, WATCHDOG, LISTENING, LEFT, WATCHING, VIDEO_OFF, TALK, PAIRED }
+
+@Serializable
+data class LogEntry(val time: Long, val kind: LogKind, val who: String = "", val detail: String = "")

@@ -1,0 +1,459 @@
+package monster.hexe.schlummerfunk.monitor
+
+import android.content.Context
+import android.os.SystemClock
+import android.view.Surface
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+import monster.hexe.schlummerfunk.common.BabyState
+import monster.hexe.schlummerfunk.common.LogKind
+import monster.hexe.schlummerfunk.common.Playback
+import monster.hexe.schlummerfunk.common.Ringing
+import monster.hexe.schlummerfunk.common.Route
+import monster.hexe.schlummerfunk.common.Settings
+import monster.hexe.schlummerfunk.common.UiState
+import monster.hexe.schlummerfunk.connection.Rtc
+import monster.hexe.schlummerfunk.connection.Session
+import monster.hexe.schlummerfunk.protocol.AlarmBook
+import monster.hexe.schlummerfunk.protocol.AlarmReason
+import monster.hexe.schlummerfunk.protocol.BatteryWatch
+import monster.hexe.schlummerfunk.protocol.Ctl
+import monster.hexe.schlummerfunk.protocol.LinkHealth
+import monster.hexe.schlummerfunk.protocol.LinkWatch
+import monster.hexe.schlummerfunk.protocol.Live
+import monster.hexe.schlummerfunk.protocol.NoiseGate
+import monster.hexe.schlummerfunk.protocol.PROTOCOL_MIN_VERSION
+import monster.hexe.schlummerfunk.protocol.PROTOCOL_VERSION
+import monster.hexe.schlummerfunk.protocol.ParentLink
+import monster.hexe.schlummerfunk.protocol.Role
+import monster.hexe.schlummerfunk.protocol.Signal
+import monster.hexe.schlummerfunk.protocol.SignalSequence
+import monster.hexe.schlummerfunk.protocol.Signaling
+import monster.hexe.schlummerfunk.protocol.Want
+import org.webrtc.AudioSource
+import org.webrtc.AudioTrack
+import org.webrtc.EglBase
+import org.webrtc.EglRenderer
+import org.webrtc.GlRectDrawer
+import org.webrtc.MediaConstraints
+import org.webrtc.VideoSink
+import org.webrtc.VideoTrack
+
+/** The phone of the parents: plays the sound and watches over everything. Runs on the monitor thread. */
+class ParentMonitor(
+    private val context: Context,
+    private val scope: CoroutineScope,
+    private val store: Store,
+    private val signaling: Signaling,
+    private val log: EventLog,
+    private val changed: () -> Unit,
+) : Monitor {
+    private val babies = LinkedHashMap<String, Baby>()
+    private val alarms = AlarmBook()
+    private val expiry = HashMap<Pair<String, AlarmReason>, Long>()
+    private val player = AlarmPlayer(context)
+    private val ownBattery = BatteryWatch()
+    private var rtc: Rtc? = null
+    private var ticks = 0
+    private var beat = 0
+    var ringing: List<Pair<String, AlarmReason>> = emptyList()
+        private set
+    private var testUntil = 0L
+
+    private val settings get() = store.data.settings
+
+    override fun start() {
+        rtc = Rtc(context, Role.PARENT)
+        onPairsChanged()
+    }
+
+    override fun stop() {
+        babies.values.forEach { it.close() }
+        babies.clear()
+        player.stop()
+        ringing = emptyList()
+        rtc?.dispose()
+        rtc = null
+    }
+
+    override fun onPairsChanged() {
+        val pairs = store.data.pairs.filter { it.role == Role.PARENT }
+        babies.keys.filter { id -> pairs.none { it.id == id } }.forEach { id ->
+            babies.remove(id)?.close()
+            alarms.forget(id)
+        }
+        for (p in pairs) babies.getOrPut(p.id) { Baby(p.id).also { it.link.start(SystemClock.elapsedRealtime()) } }
+        changed()
+    }
+
+    fun watchdogFired() {
+        log.add(LogKind.WATCHDOG)
+        raise("", AlarmReason.WATCHDOG, 60_000)
+    }
+
+    fun testAlarm(on: Boolean) {
+        testUntil = if (on) SystemClock.elapsedRealtime() + 5_000 else 0
+        ring(SystemClock.elapsedRealtime())
+    }
+
+    fun silence() {
+        alarms.silence(SystemClock.elapsedRealtime())
+        testUntil = 0
+        ring(SystemClock.elapsedRealtime())
+        changed()
+    }
+
+    private fun raise(id: String, reason: AlarmReason, forMs: Long? = null): Boolean {
+        if (forMs != null) expiry[id to reason] = SystemClock.elapsedRealtime() + forMs
+        return alarms.set(id, reason, true)
+    }
+
+    override fun onSignal(id: String, signal: Signal) { babies[id]?.onSignal(signal) }
+    override fun onReachable(id: String) { babies[id]?.link?.onReachable(SystemClock.elapsedRealtime()) }
+    override fun onNetworkChange(now: Long) = babies.values.forEach { it.link.onNetworkChange(now) }
+
+    override fun onSettings(settings: Settings) {
+        babies.values.forEach { it.applyVolume() }
+        changed()
+    }
+
+    fun setWant(id: String, want: Want) {
+        store.update { s -> s.copy(pairs = s.pairs.map { if (it.id == id) it.copy(want = want) else it }) }
+        babies[id]?.sendWant()
+        changed()
+    }
+
+    fun talk(id: String, on: Boolean) { babies[id]?.talk(on) }
+
+    fun sound(id: String, on: Boolean, name: String, volume: Int, minutes: Int) {
+        babies[id]?.session?.send(Ctl(Ctl.SOUND, on = on, name = name, volume = volume, minutes = minutes))
+    }
+
+    /** Called from a binder thread; waits until the old surface is free. */
+    fun setSurface(id: String, surface: Surface?) {
+        val done = CountDownLatch(1)
+        scope.launch {
+            babies[id]?.setSurface(surface) { done.countDown() } ?: done.countDown()
+        }
+        done.await(2, TimeUnit.SECONDS)
+    }
+
+    val allConnected: Boolean get() = babies.isNotEmpty() && babies.values.all { it.link.state == ParentLink.State.CONNECTED }
+    val worst: LinkHealth get() = babies.values.maxOfOrNull { it.health } ?: LinkHealth.WAITING
+
+    override fun tick(now: Long) {
+        ticks++
+        if (ticks % 4 == 0) {
+            beat++
+            babies.values.forEach { it.session?.send(Live(Live.HEARTBEAT, beat)); it.readStats() }
+            val power = readPower(context)
+            if (ownBattery.update(power.percent, power.charging)) {
+                log.add(LogKind.PARENT_BATTERY, detail = "${power.percent}")
+                alarms.set("", AlarmReason.PARENT_BATTERY, false) // ring again at the next limit
+                raise("", AlarmReason.PARENT_BATTERY)
+            } else if (power.charging) alarms.set("", AlarmReason.PARENT_BATTERY, false)
+        }
+        babies.values.forEach { it.tick(now) }
+        expiry.entries.filter { now >= it.value }.map { it.key }.forEach { key ->
+            expiry.remove(key)
+            alarms.set(key.first, key.second, false)
+        }
+        ring(now)
+        changed()
+    }
+
+    private fun ring(now: Long) {
+        ringing = alarms.ringing(now)
+        val tone = when {
+            now < testUntil || ringing.any { it.second != AlarmReason.NOISE && it.second != AlarmReason.MOTION } -> AlarmPlayer.Tone.ALARM
+            ringing.isNotEmpty() -> AlarmPlayer.Tone.CHIME
+            else -> AlarmPlayer.Tone.NONE
+        }
+        player.play(tone, settings.forceSpeaker)
+    }
+
+    override fun fill(state: UiState) = state.copy(
+        babies = babies.values.map { it.state() },
+        problems = alarms.active().map { Ringing(it.first, it.second) },
+        ringing = ringing.isNotEmpty(),
+    )
+
+    private inner class Baby(val id: String) : ParentLink.Actions, Session.Listener {
+        val link = ParentLink(this)
+        var session: Session? = null
+        private val watch = LinkWatch(SystemClock.elapsedRealtime())
+        private val battery = BatteryWatch()
+        private val gate = NoiseGate()
+        private val helloSequence = SignalSequence()
+
+        private var lastBeat = 0L
+        private var lastSound = 0L
+        private var packets = -1L
+        private var level = -96f
+        private var route = Route.NONE
+        private var latest = Live()
+        private var wasCharging: Boolean? = null
+        private var micOk = true
+        private var stopped = false
+        private var outdated = false
+        private var videoAllowed = false
+        private var hasFile = false
+        var health = LinkHealth.WAITING
+            private set
+        private var everConnected = false
+        private var talkSource: AudioSource? = null
+        private var talkSince = 0L
+        private var talkTrack: AudioTrack? = null
+        private var audio: AudioTrack? = null
+        private var video: VideoTrack? = null
+        private var surface: Surface? = null
+        private var renderer: EglRenderer? = null
+        private var videoWidth = 0
+        private var videoHeight = 0
+
+        private val pair get() = store.data.pairs.find { it.id == id }
+        private val name get() = pair?.name.orEmpty()
+
+        private val sink = VideoSink { frame ->
+            renderer?.onFrame(frame)
+            if (frame.rotatedWidth != videoWidth || frame.rotatedHeight != videoHeight) {
+                videoWidth = frame.rotatedWidth
+                videoHeight = frame.rotatedHeight
+                changed()
+            }
+        }
+
+        // ParentLink.Actions
+
+        override fun reset(sid: String) {
+            closeSession()
+            val r = rtc ?: return
+            session = Session(scope, r, Role.PARENT, sid, settings.deviceName, signaling.iceServers(id), this)
+        }
+
+        override fun sendHello(sid: String) {
+            signaling.send(id, helloSequence.number(Signal(Signal.HELLO, PROTOCOL_VERSION, PROTOCOL_MIN_VERSION, sid, name = settings.deviceName))
+                .let { it.copy(n = it.n + 1_000_000) }) // the session numbers its own signals from 1
+        }
+
+        override fun sendRestart() {
+            Diag.log("asking for repair")
+            session?.let { it.send(Signal(Signal.RESTART, PROTOCOL_VERSION, PROTOCOL_MIN_VERSION, it.sid, it.peerSid)) }
+        }
+
+        fun onSignal(signal: Signal) {
+            val s = session ?: return
+            if (signal.to != s.sid) return
+            when (signal.k) {
+                Signal.BYE -> { stopped = true; Diag.log("baby phone was stopped") }
+                Signal.OFFER -> {
+                    if (!signal.compatible || signal.sdp == null) { outdated = true; return }
+                    outdated = false
+                    stopped = false
+                    if (link.onOffer(SystemClock.elapsedRealtime(), signal.to)) s.onSignal(signal)
+                }
+                else -> if (signal.sid == s.peerSid || s.peerSid == null) s.onSignal(signal)
+            }
+        }
+
+        fun tick(now: Long) {
+            // If the user interface dies while the button is held, nobody sends the end.
+            if (talkTrack != null && now - talkSince > 60_000) talk(false)
+            // While the baby phone itself reports a dead microphone, missing sound is not the network's fault.
+            val heard = if (micOk && lastBeat > 0) minOf(lastBeat, lastSound) else lastBeat
+            val alive = heard > 0 && now - heard < ParentLink.ALIVE_MS
+            if (heard > 0) watch.alive(maxOf(heard, watchedUntil)).also { watchedUntil = maxOf(heard, watchedUntil) }
+            link.tick(now, alive)
+            val old = health
+            health = watch.health(now, settings.warnSeconds * 1000L, settings.alarmSeconds * 1000L)
+            if (health != old) {
+                Diag.log("connection $old -> $health, ${(now - watchedUntil) / 1000} s, link ${link.state}, route $route")
+                if (health == LinkHealth.LOST) log.add(LogKind.LOST, name)
+                if (health == LinkHealth.OK) {
+                    log.add(if (old == LinkHealth.LOST || (everConnected && old == LinkHealth.WAITING)) LogKind.RESTORED else LogKind.CONNECTED, name,
+                        route.name)
+                    everConnected = true
+                }
+            }
+            alarms.set(id, AlarmReason.CONNECTION, health == LinkHealth.LOST)
+            if (health != LinkHealth.OK && level > -96f) { level = -96f; applyVolume() }
+        }
+
+        private var watchedUntil = 0L
+
+        fun readStats() {
+            val s = session ?: return
+            s.stats { stats ->
+                if (s !== session) return@stats
+                if (stats.audioPackets > packets) {
+                    packets = stats.audioPackets
+                    if (packets > 0) lastSound = SystemClock.elapsedRealtime()
+                }
+                if (stats.route != route) {
+                    route = stats.route
+                    Diag.log("route $route, ${stats.rttMs} ms")
+                }
+                if (beat % 150 == 0) Diag.log("route $route, ${stats.rttMs} ms, ${stats.audioPackets} packets, ${stats.lost} lost")
+            }
+        }
+
+        // Session.Listener
+
+        override fun send(session: Session, signal: Signal) = signaling.send(id, signal)
+
+        override fun onLive(session: Session, message: Live) {
+            if (session !== this.session) return
+            val now = SystemClock.elapsedRealtime()
+            when (message.k) {
+                Live.LEVEL -> {
+                    level = message.db ?: return
+                    val open = gate.open
+                    if (gate.onLevel(now, level, NoiseGate.threshold(settings.sensitivity))) {
+                        log.add(LogKind.NOISE, name)
+                        if (settings.noiseAlert || settings.playback == Playback.ALERTS) raise(id, AlarmReason.NOISE, 30_000)
+                    }
+                    if (open != gate.open) applyVolume()
+                    changed()
+                }
+                Live.HEARTBEAT -> {
+                    lastBeat = now
+                    latest = message
+                    val ok = message.mic == null || message.mic == "ok"
+                    if (ok != micOk) {
+                        micOk = ok
+                        if (!ok) log.add(LogKind.MIC_FAILED, name, message.mic.orEmpty())
+                    }
+                    alarms.set(id, AlarmReason.MICROPHONE, !ok)
+                    if (battery.update(message.bat, message.chg)) {
+                        log.add(LogKind.BABY_BATTERY, name, "${message.bat}")
+                        alarms.set(id, AlarmReason.BABY_BATTERY, false)
+                        raise(id, AlarmReason.BABY_BATTERY)
+                    } else if (message.chg == true) alarms.set(id, AlarmReason.BABY_BATTERY, false)
+                    if (wasCharging == true && message.chg == false) {
+                        log.add(LogKind.UNPLUGGED, name)
+                        raise(id, AlarmReason.BABY_UNPLUGGED)
+                    } else if (message.chg == true) alarms.set(id, AlarmReason.BABY_UNPLUGGED, false)
+                    message.chg?.let { wasCharging = it }
+                    if (alarms.set(id, AlarmReason.BABY_HOT, message.hot == true)) log.add(LogKind.HOT, name)
+                }
+            }
+        }
+
+        override fun onCtl(session: Session, message: Ctl) {
+            when (message.k) {
+                Ctl.CAPS -> {
+                    videoAllowed = message.videoAllowed == true
+                    hasFile = message.hasFile == true
+                }
+                Ctl.EVENT -> when (message.name) {
+                    "motion" -> {
+                        log.add(LogKind.MOTION, name)
+                        raise(id, AlarmReason.MOTION, 30_000)
+                    }
+                    "videoOff" -> log.add(LogKind.VIDEO_OFF, name)
+                }
+            }
+            changed()
+        }
+
+        override fun onControlOpen(session: Session) = sendWant()
+
+        fun sendWant() {
+            // Watching is not remembered: after an interruption of the app the camera stays off.
+            session?.send(Ctl(Ctl.WANT, want = pair?.want ?: return))
+        }
+
+        override fun onTracks(session: Session, audio: AudioTrack?, video: VideoTrack?) {
+            if (session !== this.session) return
+            this.audio = audio
+            applyVolume()
+            if (this.video !== video) {
+                this.video = video
+                video?.addSink(sink)
+            }
+        }
+
+        override fun onState(session: Session, connected: Boolean, failed: Boolean) {
+            if (session === this.session && failed) link.onFailed(SystemClock.elapsedRealtime())
+        }
+
+        fun applyVolume() {
+            val on = talkTrack == null && when (settings.playback) {
+                Playback.CONTINUOUS -> true
+                Playback.NOISE -> gate.open
+                Playback.ALERTS -> false
+            }
+            audio?.setVolume(if (on) settings.gainPercent.coerceIn(0, 800) / 100.0 else 0.0)
+        }
+
+        fun talk(on: Boolean) {
+            val s = session
+            if (on == (talkTrack != null) || (on && s?.connected != true)) return
+            if (on) {
+                val source = rtc!!.factory.createAudioSource(MediaConstraints())
+                val track = rtc!!.factory.createAudioTrack("talk", source)
+                talkSource = source
+                talkTrack = track
+                talkSince = SystemClock.elapsedRealtime()
+                s!!.send(Ctl(Ctl.TALK, on = true))
+                s.setTalk(track)
+            } else endTalk()
+            applyVolume() // half duplex: no echo and no feedback
+            changed()
+        }
+
+        private fun endTalk() {
+            if (talkTrack == null) return
+            session?.send(Ctl(Ctl.TALK, on = false))
+            session?.setTalk(null)
+            talkTrack?.dispose(); talkTrack = null
+            talkSource?.dispose(); talkSource = null
+        }
+
+        fun setSurface(new: Surface?, done: () -> Unit) {
+            val r = renderer
+            if (new != null) {
+                val fresh = r ?: EglRenderer("baby").also {
+                    it.init(rtc!!.egl.eglBaseContext, EglBase.CONFIG_PLAIN, GlRectDrawer())
+                    renderer = it
+                }
+                if (surface != null) fresh.releaseEglSurface { }
+                surface = new
+                fresh.createEglSurface(new)
+                done()
+            } else if (r != null && surface != null) {
+                surface = null
+                r.releaseEglSurface(done)
+            } else done()
+        }
+
+        private fun closeSession() {
+            endTalk()
+            video?.removeSink(sink)
+            video = null
+            audio = null
+            packets = -1
+            lastBeat = 0
+            lastSound = 0
+            route = Route.NONE
+            session?.close()
+            session = null
+        }
+
+        fun close() {
+            link.stop()
+            closeSession()
+            renderer?.release()
+            renderer = null
+        }
+
+        fun state(): BabyState {
+            val now = SystemClock.elapsedRealtime()
+            return BabyState(id, name, health, if (watchedUntil > 0) ((now - watchedUntil) / 1000).toInt() else 0, route, level, gate.open,
+                latest.bat, latest.chg, micOk, stopped, outdated, videoAllowed, latest.video == true, videoWidth, videoHeight,
+                latest.sound == true, hasFile, talkTrack != null)
+        }
+    }
+}

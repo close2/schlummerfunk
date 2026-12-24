@@ -1,0 +1,55 @@
+name: android
+on:
+  push: { branches: [main], paths: ["android/**", "server/**", "protocol/**", ".github/workflows/android.yml"] }
+  pull_request: { paths: ["android/**", "server/**", "protocol/**"] }
+permissions: { contents: read }
+concurrency: { group: "android-${{ github.ref }}", cancel-in-progress: true }
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21 }
+      - uses: actions/setup-go@v5
+        with: { go-version-file: server/go.mod, cache-dependency-path: server/go.sum }
+      - uses: gradle/actions/setup-gradle@v4
+      - run: $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --install "platforms;android-37.2" "build-tools;36.0.0" | tail -1
+      - run: cd server && go build -o /tmp/sfserver .
+      - name: Protocol tests against the real server
+        run: cd android && SF_TEST_SERVER_BINARY=/tmp/sfserver ./gradlew :protocol:test
+      - run: cd android && ./gradlew :app:lintDebug :app:assembleDebug :app:assembleRelease
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: lint, path: android/app/build/reports/lint-results-debug.html }
+      - uses: actions/upload-artifact@v4
+        with: { name: app-debug, path: android/app/build/outputs/apk/debug/app-debug.apk }
+
+  emulator:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: { api: [29, 35] }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21 }
+      - uses: gradle/actions/setup-gradle@v4
+      - run: $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --install "platforms;android-37.2" "build-tools;36.0.0" | tail -1
+      - run: cd android && ./gradlew -Pemulator :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: Allow KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_5
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -no-boot-anim -camera-back emulated -camera-front emulated
+          script: android/ci/emulator-test.sh "$RUNNER_TEMP/result"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "emulator-${{ matrix.api }}", path: "${{ runner.temp }}/result" }

@@ -1,0 +1,589 @@
+package monster.hexe.schlummerfunk.monitor
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.IBinder
+import android.os.RemoteCallbackList
+import android.os.RemoteException
+import android.os.SystemClock
+import android.view.Surface
+import java.util.Base64
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.android.asCoroutineDispatcher
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.serialization.builtins.ListSerializer
+import monster.hexe.schlummerfunk.IMonitor
+import monster.hexe.schlummerfunk.IMonitorListener
+import monster.hexe.schlummerfunk.R
+import monster.hexe.schlummerfunk.common.AppJson
+import monster.hexe.schlummerfunk.common.Command
+import monster.hexe.schlummerfunk.common.LogEntry
+import monster.hexe.schlummerfunk.common.LogKind
+import monster.hexe.schlummerfunk.common.PairInfo
+import monster.hexe.schlummerfunk.common.PairingPhase
+import monster.hexe.schlummerfunk.common.PairingState
+import monster.hexe.schlummerfunk.common.UiState
+import monster.hexe.schlummerfunk.connection.LanAddress
+import monster.hexe.schlummerfunk.protocol.AlarmReason
+import monster.hexe.schlummerfunk.protocol.Invite
+import monster.hexe.schlummerfunk.protocol.LinkHealth
+import monster.hexe.schlummerfunk.protocol.PairKeys
+import monster.hexe.schlummerfunk.protocol.Role
+import monster.hexe.schlummerfunk.protocol.Signal
+import monster.hexe.schlummerfunk.protocol.Signaling
+import monster.hexe.schlummerfunk.protocol.parseHostPort
+import monster.hexe.schlummerfunk.ui.AlarmActivity
+import monster.hexe.schlummerfunk.ui.MainActivity
+
+/** Runs in its own process and owns everything that must survive the night. */
+class MonitorService : Service(), Signaling.Listener {
+    enum class Cause { WATCHDOG, UPDATE, BOOT, KILLED }
+
+    private lateinit var thread: HandlerThread
+    private lateinit var scope: CoroutineScope
+    private lateinit var store: Store
+    private lateinit var log: EventLog
+    private lateinit var awake: Awake
+    private lateinit var watchdog: Watchdog
+    private lateinit var networks: Networks
+    private lateinit var discovery: Discovery
+    private val listeners = RemoteCallbackList<IMonitorListener>()
+
+    // Used on the monitor thread only.
+    private var signaling: Signaling? = null
+    private var signalingRole: Role? = null
+    private var monitor: Monitor? = null
+    private var pairing: Pairing? = null
+    private var pairingError: PairingState? = null
+    private var networksOn = false
+    private var relayKeyRejected = false
+    private var dirty = true
+    private var lastJson = ""
+    private var lastStatus = ""
+    private var alarmShown: Set<AlarmReason> = emptySet()
+
+    override fun onCreate() {
+        super.onCreate()
+        Diag.init(this)
+        Diag.log("service created, Android ${Build.VERSION.SDK_INT}, ${Build.MANUFACTURER} ${Build.MODEL}")
+        createChannels(this)
+        thread = HandlerThread("monitor", android.os.Process.THREAD_PRIORITY_AUDIO).apply { start() }
+        scope = CoroutineScope(SupervisorJob() + Handler(thread.looper).asCoroutineDispatcher())
+        store = Store(this)
+        log = EventLog(this)
+        awake = Awake(this)
+        watchdog = Watchdog(this)
+        networks = Networks(this, scope, ::onNetworkChange)
+        discovery = Discovery(this, scope)
+        scope.launch {
+            var n = 0
+            while (isActive) {
+                delay(250)
+                n++
+                (monitor as? BabyMonitor)?.sendLevel()?.also { dirty = true }
+                if (n % 2 == 0) tick()
+                publish()
+            }
+        }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val stored = store.data
+        when (intent?.action) {
+            ACTION_START -> {
+                val role = stored.role ?: return stopped(startId)
+                if (!foreground(role, true)) return stopped(startId)
+                getSystemService(NotificationManager::class.java).cancel(ID_RESUME)
+                scope.launch { startMonitor(role) }
+            }
+            ACTION_SILENCE -> scope.launch { (monitor as? ParentMonitor)?.silence() }
+            // Killed by the system or by the watchdog's receiver.
+            else -> {
+                val watch = intent?.getBooleanExtra(EXTRA_WATCHDOG, false) == true
+                if (!stored.running) {
+                    if (intent != null) foreground(Role.PARENT, false) // Android insists after startForegroundService
+                    return stopped(startId)
+                }
+                if (stored.role == Role.PARENT && foreground(Role.PARENT, false)) scope.launch {
+                    if (monitor == null) {
+                        startMonitor(Role.PARENT)
+                        Diag.log("resumed, watchdog=$watch")
+                        (monitor as? ParentMonitor)?.let { if (watch) it.watchdogFired() else log.add(LogKind.WATCHDOG) }
+                    }
+                } else if (monitorIsOff()) {
+                    askToResume(this, Cause.KILLED)
+                    return stopped(startId)
+                }
+            }
+        }
+        return START_STICKY
+    }
+
+    @Volatile private var running = false
+    private fun monitorIsOff() = !running
+
+    private fun stopped(startId: Int): Int {
+        if (!running) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf(startId)
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun foreground(role: Role, visible: Boolean): Boolean {
+        var types = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+        val camera = store.data.settings.allowVideo && checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        if (role == Role.BABY && Build.VERSION.SDK_INT >= 30) {
+            types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            if (camera) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+        }
+        return try {
+            startForeground(ID_STATUS, statusNotification(role, getString(R.string.status_starting)), types)
+            cameraReady = role == Role.BABY && camera && visible
+            true
+        } catch (e: RuntimeException) { // SecurityException or ForegroundServiceStartNotAllowedException
+            Diag.log("foreground refused: ${e.javaClass.simpleName} ${e.message}")
+            false
+        }
+    }
+
+    // Monitor thread
+
+    private fun startMonitor(role: Role) {
+        if (monitor != null) return
+        Diag.log("start as $role")
+        running = true
+        store.update { it.copy(running = true) }
+        awake.on()
+        val s = openSignaling(role)
+        val m = if (role == Role.BABY) BabyMonitor(this, scope, store, s, networks, log) { dirty = true }
+            else ParentMonitor(this, scope, store, s, log) { dirty = true }
+        monitor = m
+        log.add(LogKind.STARTED)
+        m.start()
+        addPairs()
+        dirty = true
+    }
+
+    private fun stopMonitor() {
+        val m = monitor ?: return
+        Diag.log("stop")
+        m.stop()
+        monitor = null
+        running = false
+        store.update { it.copy(running = false) }
+        log.add(LogKind.STOPPED)
+        watchdog.off()
+        awake.off()
+        discovery.stopSearching()
+        val s = signaling
+        // Leave a moment for the farewell message.
+        scope.launch {
+            delay(300)
+            if (monitor == null) store.data.pairs.forEach { s?.remove(it.id) }
+            closeSignalingIfUnused()
+        }
+        showAlarm(emptySet())
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+        dirty = true
+    }
+
+    private fun openSignaling(role: Role): Signaling {
+        signaling?.takeIf { signalingRole == role }?.let { return it }
+        signaling?.close()
+        if (!networksOn) {
+            networks.start(store.data.settings.forceWifi)
+            networksOn = true
+        }
+        val s = Signaling(scope, role, this, networks::openLanSocket)
+        signaling = s
+        signalingRole = role
+        if (role == Role.BABY) {
+            val port = s.listen(store.data.lanPort)
+            store.update { it.copy(lanPort = port) }
+            discovery.announce(port)
+        }
+        return s
+    }
+
+    private fun closeSignalingIfUnused() {
+        if (monitor != null || pairing != null) return
+        discovery.stopAnnouncing()
+        discovery.stopSearching()
+        signaling?.close()
+        signaling = null
+        if (networksOn) networks.stop()
+        networksOn = false
+        dirty = true
+    }
+
+    private fun addPairs() {
+        val s = signaling ?: return
+        if (monitor == null) return
+        for (p in store.data.pairs) if (p.role == signalingRole) add(s, p)
+    }
+
+    private fun add(s: Signaling, p: StoredPair) =
+        s.add(p.id, PairKeys(Base64.getDecoder().decode(p.key)), p.server, p.relayKey.ifEmpty { null }, p.lan.mapNotNull(::parseHostPort))
+
+    private var ticks = 0
+
+    private fun tick() {
+        val now = SystemClock.elapsedRealtime()
+        ticks++
+        pairing?.let {
+            val before = it.state
+            it.tick()
+            if (before != it.state) dirty = true
+        }
+        val m = monitor
+        val parent = m as? ParentMonitor
+        try {
+            m?.tick(now)
+        } catch (e: RuntimeException) { // one bad tick must not end the night
+            Diag.log("tick failed: ${e.stackTraceToString().take(1500)}")
+        }
+        if (parent != null) {
+            if (store.data.settings.watchdog) watchdog.feed() else watchdog.off()
+            showAlarm(parent.ringing.map { it.second }.toSet())
+        }
+        if (signalingRole == Role.PARENT && ticks % 8 == 0) {
+            val searching = pairing != null || parent?.allConnected == false
+            if (searching) {
+                discovery.search { found -> signaling?.setDiscovered(found) }
+                signaling?.connectLan()
+            } else discovery.stopSearching()
+            if (parent != null && ticks % 120 == 0) rememberAddresses()
+        }
+        if (monitor != null) updateStatus()
+    }
+
+    /** So that the phones find each other again even if discovery is blocked by the router. */
+    private fun rememberAddresses() {
+        val s = signaling ?: return
+        store.update { d ->
+            d.copy(pairs = d.pairs.map { p ->
+                val lan = s.lanAddresses(p.id).mapNotNull { a -> a.address?.hostAddress?.let { if (':' in it) "[$it]:${a.port}" else "$it:${a.port}" } }
+                if (lan.isEmpty() || lan.toSet() == p.lan.toSet()) p else p.copy(lan = lan.takeLast(4))
+            })
+        }
+    }
+
+    private fun onNetworkChange() {
+        signaling?.onNetworkChange()
+        monitor?.onNetworkChange(SystemClock.elapsedRealtime())
+        if (signalingRole == Role.BABY) signaling?.lanPort?.let(discovery::announce)
+        else if (signalingRole == Role.PARENT) discovery.stopSearching() // the next tick starts it again
+        dirty = true
+    }
+
+    private fun handle(command: Command) {
+        dirty = true
+        val parent = monitor as? ParentMonitor
+        when (command) {
+            is Command.SetRole -> if (monitor == null) {
+                endPairing()
+                store.update { it.copy(role = command.role) }
+            }
+            Command.Stop -> stopMonitor()
+            Command.Silence -> parent?.silence()
+            is Command.Save -> {
+                val s = command.settings
+                store.update { it.copy(settings = s.copy(warnSeconds = s.warnSeconds.coerceIn(5, 60),
+                    alarmSeconds = s.alarmSeconds.coerceIn(maxOf(15, s.warnSeconds), 300))) }
+                relayKeyRejected = false
+                monitor?.onSettings(store.data.settings)
+            }
+            Command.CreateInvite -> pair(Role.BABY) { s ->
+                Pairing.asBaby(s, store.data.settings, LanAddress.own(), s.lanPort ?: 0, ::onPaired)
+            }
+            is Command.JoinInvite -> {
+                val invite = Invite.decode(command.code)
+                val problem = when {
+                    invite == null -> PairingPhase.INVALID
+                    System.currentTimeMillis() / 1000 > invite.exp + 60 -> PairingPhase.EXPIRED
+                    else -> null
+                }
+                if (problem != null) {
+                    endPairing()
+                    pairingError = PairingState(problem)
+                } else pair(Role.PARENT) { s -> Pairing.asParent(s, store.data.settings, invite!!, ::onPaired) }
+            }
+            is Command.AnswerPairing -> pairing?.answer(command.accept)
+            Command.EndPairing -> endPairing()
+            is Command.RemovePair -> {
+                store.update { d -> d.copy(pairs = d.pairs.filter { it.id != command.id }) }
+                signaling?.remove(command.id)
+                monitor?.onPairsChanged()
+            }
+            is Command.RenamePair -> store.update { d ->
+                d.copy(pairs = d.pairs.map { if (it.id == command.id) it.copy(name = command.name.trim().take(40).ifEmpty { it.name }) else it })
+            }
+            is Command.SetWant -> parent?.setWant(command.id, command.want) ?: store.update { d ->
+                d.copy(pairs = d.pairs.map { if (it.id == command.id) it.copy(want = command.want) else it })
+            }
+            is Command.Talk -> parent?.talk(command.id, command.on)
+            is Command.Sound -> parent?.sound(command.id, command.on, command.name, command.volume, command.minutes)
+            is Command.TestAlarm -> parent?.testAlarm(command.on) ?: testAlarm(command.on)
+        }
+    }
+
+    private var testPlayer: AlarmPlayer? = null
+
+    private fun testAlarm(on: Boolean) {
+        testPlayer?.stop()
+        if (!on) return
+        val player = AlarmPlayer(this)
+        testPlayer = player
+        player.play(AlarmPlayer.Tone.ALARM, store.data.settings.forceSpeaker)
+        scope.launch { delay(5000); player.stop() }
+    }
+
+    private fun pair(role: Role, create: (Signaling) -> Pairing) {
+        endPairing()
+        if (monitor != null && signalingRole != role) return
+        if (store.data.pairs.count { it.role == role } >= MAX_PAIRS) {
+            pairingError = PairingState(PairingPhase.FULL)
+            return
+        }
+        pairing = create(openSignaling(role))
+    }
+
+    private fun endPairing() {
+        pairingError = null
+        pairing?.close()
+        pairing = null
+        closeSignalingIfUnused()
+    }
+
+    private fun onPaired(pair: StoredPair) {
+        store.update { d -> d.copy(pairs = d.pairs.filter { it.id != pair.id } + pair) }
+        log.add(LogKind.PAIRED, pair.name)
+        if (monitor != null) signaling?.let { add(it, pair) }
+        monitor?.onPairsChanged()
+        dirty = true
+    }
+
+    // Signaling.Listener
+
+    override fun onSignal(id: String, signal: Signal) {
+        dirty = true
+        if (id == Pairing.ID) pairing?.onSignal(signal) else monitor?.onSignal(id, signal)
+    }
+
+    override fun onReachable(id: String) {
+        dirty = true
+        if (id == Pairing.ID) pairing?.onReachable() else monitor?.onReachable(id)
+    }
+
+    override fun onStateChanged() { dirty = true }
+
+    override fun onServerError(url: String, code: String) {
+        Diag.log("server says: $code")
+        if (code == "bad-relay-key") relayKeyRejected = true
+        dirty = true
+    }
+
+    // User interface
+
+    private fun state(): UiState {
+        val d = store.data
+        val s = signaling
+        val base = UiState(
+            loaded = true, role = d.role, running = monitor != null, settings = d.settings,
+            pairs = d.pairs.map { PairInfo(it.id, it.name, it.role, it.server, it.relayKey.isNotEmpty(), it.want) },
+            pairing = pairing?.state ?: pairingError, relayKeyRejected = relayKeyRejected,
+            serverConnected = if (s != null && monitor != null) d.pairs.filter { it.role == d.role && it.server.isNotEmpty() }
+                .takeIf { it.isNotEmpty() }?.all { s.serverConnected(it.id) } else null,
+            relayAvailable = s != null && d.pairs.any { s.hasRelay(it.id) },
+        )
+        return monitor?.fill(base) ?: base
+    }
+
+    private fun publish() {
+        if (!dirty) return
+        dirty = false
+        val json = AppJson.encodeToString(UiState.serializer(), state())
+        if (json == lastJson) return
+        lastJson = json
+        synchronized(listeners) {
+            val n = listeners.beginBroadcast()
+            for (i in 0 until n) try { listeners.getBroadcastItem(i).onState(json) } catch (_: RemoteException) { }
+            listeners.finishBroadcast()
+        }
+    }
+
+    private val binder = object : IMonitor.Stub() {
+        override fun register(listener: IMonitorListener) {
+            listeners.register(listener)
+            scope.launch { lastJson = ""; dirty = true; publish() }
+        }
+
+        override fun unregister(listener: IMonitorListener) { listeners.unregister(listener) }
+
+        override fun command(json: String) {
+            val command = AppJson.decodeFromString(Command.serializer(), json)
+            scope.launch { handle(command); publish() }
+        }
+
+        override fun readLog(): String = AppJson.encodeToString(ListSerializer(LogEntry.serializer()), log.latest())
+
+        override fun setVideoSurface(pairId: String, surface: Surface?) {
+            (monitor as? ParentMonitor)?.setSurface(pairId, surface)
+        }
+    }
+
+    override fun onBind(intent: Intent): IBinder = binder
+
+    override fun onDestroy() {
+        Diag.log("service destroyed")
+        val done = java.util.concurrent.CountDownLatch(1)
+        Handler(thread.looper).post {
+            pairing?.close(); pairing = null
+            monitor?.stop(); monitor = null
+            closeSignalingIfUnused()
+            awake.off()
+            done.countDown()
+        }
+        done.await(3, java.util.concurrent.TimeUnit.SECONDS)
+        scope.cancel()
+        thread.quitSafely()
+        listeners.kill()
+        super.onDestroy()
+    }
+
+    // Notifications
+
+    private fun updateStatus() {
+        val role = signalingRole ?: return
+        val state = state()
+        val text = if (role == Role.BABY) {
+            when {
+                !state.micOk -> getString(R.string.status_mic_failed)
+                state.listeners.isEmpty() -> getString(R.string.status_baby_waiting)
+                else -> getString(R.string.status_baby_listening, state.listeners.joinToString { it.name })
+            }
+        } else when {
+            state.babies.isEmpty() -> getString(R.string.status_no_pairs)
+            else -> state.babies.joinToString { b ->
+                b.name + ": " + getString(when (b.health) {
+                    LinkHealth.OK -> R.string.health_ok
+                    LinkHealth.WAITING -> R.string.health_waiting
+                    LinkHealth.WARNING -> R.string.health_warning
+                    LinkHealth.LOST -> R.string.health_lost
+                })
+            }
+        }
+        if (text == lastStatus) return
+        lastStatus = text
+        getSystemService(NotificationManager::class.java).notify(ID_STATUS, statusNotification(role, text))
+    }
+
+    private fun statusNotification(role: Role, text: String): Notification =
+        Notification.Builder(this, CHANNEL_STATUS).setSmallIcon(R.drawable.ic_status)
+            .setContentTitle(getString(if (role == Role.BABY) R.string.status_title_baby else R.string.status_title_parent))
+            .setContentText(text).setOngoing(true).setContentIntent(openApp(this)).setCategory(Notification.CATEGORY_SERVICE)
+            .apply { if (Build.VERSION.SDK_INT >= 31) setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE) }
+            .build()
+
+    private fun showAlarm(reasons: Set<AlarmReason>) {
+        if (reasons == alarmShown) return
+        alarmShown = reasons
+        val manager = getSystemService(NotificationManager::class.java)
+        if (reasons.isEmpty()) return manager.cancel(ID_ALARM)
+        val screen = PendingIntent.getActivity(this, 2, Intent(this, AlarmActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE)
+        val silence = PendingIntent.getService(this, 3, Intent(this, MonitorService::class.java).setAction(ACTION_SILENCE), PendingIntent.FLAG_IMMUTABLE)
+        manager.notify(ID_ALARM, Notification.Builder(this, CHANNEL_ALARM).setSmallIcon(R.drawable.ic_status)
+            .setContentTitle(getString(R.string.alarm_title)).setContentText(reasons.joinToString { getString(alarmText(it)) })
+            .setCategory(Notification.CATEGORY_ALARM).setVisibility(Notification.VISIBILITY_PUBLIC).setOngoing(true)
+            .setContentIntent(screen).setFullScreenIntent(screen, true)
+            .addAction(Notification.Action.Builder(null, getString(R.string.silence), silence).build()).build())
+    }
+
+    companion object {
+        const val ACTION_START = "start"
+        private const val ACTION_SILENCE = "silence"
+        private const val ACTION_RESUME = "resume"
+        private const val EXTRA_WATCHDOG = "watchdog"
+        const val MAX_PAIRS = 4
+        private const val CHANNEL_STATUS = "status"
+        private const val CHANNEL_ALARM = "alarm"
+        private const val CHANNEL_RESUME = "resume"
+        private const val ID_STATUS = 1
+        private const val ID_ALARM = 2
+        private const val ID_RESUME = 3
+
+        /** The service was started from the visible app and may therefore use the camera later. */
+        @Volatile var cameraReady = false
+
+        fun start(context: Context) {
+            context.startForegroundService(Intent(context, MonitorService::class.java).setAction(ACTION_START))
+        }
+
+        private fun openApp(context: Context): PendingIntent = PendingIntent.getActivity(context, 0,
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE)
+
+        /** Continues monitoring if it was running. The microphone can only be started by the user, playback alone. */
+        fun resume(context: Context, cause: Cause) {
+            createChannels(context)
+            val stored = Store(context).data
+            if (!stored.running) return
+            if (stored.role == Role.PARENT && cause != Cause.BOOT) try {
+                context.startForegroundService(Intent(context, MonitorService::class.java).setAction(ACTION_RESUME)
+                    .putExtra(EXTRA_WATCHDOG, cause == Cause.WATCHDOG))
+                return
+            } catch (e: IllegalStateException) { // not allowed from the background
+                Diag.log("cannot resume: ${e.message}")
+            }
+            askToResume(context, cause)
+        }
+
+        private fun askToResume(context: Context, cause: Cause) {
+            Diag.log("asking the user to resume after $cause")
+            val open = PendingIntent.getActivity(context, 4, Intent(context, MainActivity::class.java)
+                .setAction(MainActivity.ACTION_RESUME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE)
+            context.getSystemService(NotificationManager::class.java).notify(ID_RESUME,
+                Notification.Builder(context, CHANNEL_RESUME).setSmallIcon(R.drawable.ic_status)
+                    .setContentTitle(context.getString(R.string.resume_title)).setContentText(context.getString(R.string.resume_text))
+                    .setCategory(Notification.CATEGORY_ALARM).setVisibility(Notification.VISIBILITY_PUBLIC)
+                    .setContentIntent(open).setFullScreenIntent(open, true).setAutoCancel(true).build())
+        }
+
+        fun createChannels(context: Context) {
+            val manager = context.getSystemService(NotificationManager::class.java)
+            manager.createNotificationChannel(NotificationChannel(CHANNEL_STATUS, context.getString(R.string.channel_status), NotificationManager.IMPORTANCE_LOW))
+            manager.createNotificationChannel(NotificationChannel(CHANNEL_ALARM, context.getString(R.string.channel_alarm), NotificationManager.IMPORTANCE_HIGH)
+                .apply { setSound(null, null); enableVibration(false) }) // AlarmPlayer does this
+            manager.createNotificationChannel(NotificationChannel(CHANNEL_RESUME, context.getString(R.string.channel_resume), NotificationManager.IMPORTANCE_HIGH))
+        }
+
+        fun alarmText(reason: AlarmReason): Int = when (reason) {
+            AlarmReason.CONNECTION -> R.string.alarm_connection
+            AlarmReason.MICROPHONE -> R.string.alarm_microphone
+            AlarmReason.NOISE -> R.string.alarm_noise
+            AlarmReason.MOTION -> R.string.alarm_motion
+            AlarmReason.BABY_BATTERY -> R.string.alarm_baby_battery
+            AlarmReason.BABY_UNPLUGGED -> R.string.alarm_baby_unplugged
+            AlarmReason.BABY_HOT -> R.string.alarm_baby_hot
+            AlarmReason.PARENT_BATTERY -> R.string.alarm_parent_battery
+            AlarmReason.WATCHDOG -> R.string.alarm_watchdog
+        }
+    }
+}

@@ -1,0 +1,137 @@
+package monster.hexe.schlummerfunk.ui
+
+import android.Manifest
+import android.app.AlarmManager
+import android.app.NotificationManager
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.AudioManager
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
+import monster.hexe.schlummerfunk.R
+import monster.hexe.schlummerfunk.common.Command
+import monster.hexe.schlummerfunk.common.UiState
+import monster.hexe.schlummerfunk.monitor.readPower
+import monster.hexe.schlummerfunk.protocol.LinkHealth
+import monster.hexe.schlummerfunk.protocol.Role
+
+/** [required]: monitoring cannot work without it. */
+class Item(val title: Int, val ok: Boolean, val text: Int? = null, val required: Boolean = false, val permission: String? = null, val fix: Intent? = null)
+
+private fun Context.granted(p: String) = checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
+
+fun checks(context: Context, state: UiState): List<Item> = buildList {
+    val app = Uri.parse("package:" + context.packageName)
+    val details = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, app)
+    val notifications = context.getSystemService(NotificationManager::class.java)
+    val power = context.getSystemService(PowerManager::class.java)
+    if (state.role == Role.BABY) {
+        add(Item(R.string.check_mic, context.granted(Manifest.permission.RECORD_AUDIO), required = true, permission = Manifest.permission.RECORD_AUDIO, fix = details))
+        if (state.settings.allowVideo)
+            add(Item(R.string.check_camera, context.granted(Manifest.permission.CAMERA), permission = Manifest.permission.CAMERA, fix = details))
+    }
+    add(Item(R.string.check_notifications, notifications.areNotificationsEnabled(), R.string.check_notifications_text, true,
+        if (Build.VERSION.SDK_INT >= 33) Manifest.permission.POST_NOTIFICATIONS else null,
+        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)))
+    add(Item(R.string.check_battery, power.isIgnoringBatteryOptimizations(context.packageName), R.string.check_battery_text,
+        fix = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)))
+    add(Item(R.string.check_saver, !power.isPowerSaveMode, fix = Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS)))
+    if (state.role == Role.PARENT) {
+        if (state.settings.watchdog && Build.VERSION.SDK_INT >= 31)
+            add(Item(R.string.check_exact, context.getSystemService(AlarmManager::class.java).canScheduleExactAlarms(), R.string.check_exact_text,
+                fix = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, app)))
+        if (Build.VERSION.SDK_INT >= 34)
+            add(Item(R.string.check_fullscreen, notifications.canUseFullScreenIntent(), fix = Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, app)))
+        add(Item(R.string.check_dnd, notifications.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_NONE, fix = Intent("android.settings.ZEN_MODE_SETTINGS")))
+        if (!state.settings.forceSpeaker) {
+            val audio = context.getSystemService(AudioManager::class.java)
+            add(Item(R.string.check_volume, audio.getStreamVolume(AudioManager.STREAM_ALARM) * 2 >= audio.getStreamMaxVolume(AudioManager.STREAM_ALARM),
+                fix = Intent(Settings.ACTION_SOUND_SETTINGS)))
+        }
+        add(Item(R.string.check_connection, state.babies.isNotEmpty() && state.babies.all { it.health == LinkHealth.OK },
+            R.string.check_connection_text.takeIf { !state.running }))
+    }
+    add(Item(R.string.check_charging, readPower(context).charging))
+}
+
+@Composable
+fun CheckScreen(state: UiState, client: Client, requestPermission: (String) -> Unit) {
+    val context = LocalContext.current
+    var round by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) { while (true) { delay(1000); round++ } } // settings change outside of the app
+    val items = remember(round, state) { checks(context, state) }
+    Section {
+        items.forEach { item ->
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(if (item.ok) "✓" else "!", color = if (item.ok) Good else if (item.required) Bad else Warn)
+                Column(Modifier.weight(1f)) {
+                    Text(stringResource(item.title))
+                    if (!item.ok) item.text?.let { Small(stringResource(it)) }
+                }
+                if (!item.ok && (item.fix != null || item.permission != null)) TextButton({
+                    if (item.permission != null) requestPermission(item.permission) else open(context, item.fix!!)
+                }) { Text(stringResource(R.string.fix)) }
+            }
+        }
+    }
+    // Android does not tell apps about these.
+    val manual = buildList {
+        if (Build.MANUFACTURER.equals("samsung", true)) {
+            add(R.string.check_samsung to R.string.check_samsung_text)
+            add(R.string.check_samsung_restart to R.string.check_samsung_restart_text)
+        }
+        add(R.string.check_restart to R.string.check_restart_text)
+        add(R.string.check_play to R.string.check_play_text)
+    }
+    val stored = remember { context.getSharedPreferences("ui", Context.MODE_PRIVATE) }
+    Section(stringResource(R.string.check_manual)) {
+        manual.forEach { (title, text) ->
+            val key = context.resources.getResourceEntryName(title)
+            var done by remember { mutableStateOf(stored.getBoolean(key, false)) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(done, { done = it; stored.edit().putBoolean(key, it).apply() })
+                Column(Modifier.padding(start = 4.dp)) {
+                    Text(stringResource(title))
+                    Small(stringResource(text))
+                }
+            }
+        }
+    }
+    if (state.role == Role.PARENT) Button({ client.send(Command.TestAlarm(true)) }, Modifier.fillMaxWidth()) { Text(stringResource(R.string.test_alarm)) }
+}
+
+fun open(context: Context, intent: Intent) {
+    try {
+        context.startActivity(intent)
+    } catch (_: ActivityNotFoundException) {
+        context.startActivity(Intent(Settings.ACTION_SETTINGS))
+    } catch (_: SecurityException) {
+        context.startActivity(Intent(Settings.ACTION_SETTINGS))
+    }
+}
