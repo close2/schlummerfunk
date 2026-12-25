@@ -309,6 +309,10 @@ class EndToEndTest {
             eventually("the other app plays") { other.isPlaying }
             Thread.sleep(8000)
             assertTrue("and is noticed", seen().soundOn && !seen().soundFailed)
+            parent.on { (parent.monitor as ParentMonitor).talk("p", true) }
+            eventually("it pauses while a parent speaks") { !other.isPlaying }
+            parent.on { (parent.monitor as ParentMonitor).talk("p", false) }
+            eventually("and goes on") { other.isPlaying }
             sound(false, "app")
             eventually("the other app stops") { !other.isPlaying }
             instrumentation.runOnMainSync { session.isActive = false }
@@ -542,6 +546,37 @@ class EndToEndTest {
         assertEquals("the same profile again", 1, manager.automaticZenRules.size)
         baby.stop()
         eventually("sounds again") { manager.currentInterruptionFilter == android.app.NotificationManager.INTERRUPTION_FILTER_ALL }
+
+        // On the parent phone it must not silence the baby unnoticed.
+        fun disturbed() = parent.state().problems.any { it.reason == AlarmReason.DISTURBED }
+        assertFalse(disturbed())
+        manager.setInterruptionFilter(android.app.NotificationManager.INTERRUPTION_FILTER_NONE)
+        eventually("parents learn that their phone is silent") { disturbed() }
+        manager.setInterruptionFilter(android.app.NotificationManager.INTERRUPTION_FILTER_ALL)
+        eventually("fine again") { !disturbed() }
+    }
+
+    /** "Alerts only": nobody hears the baby, so it must ring for as long as the baby cries. */
+    @Test fun alertsLastAsLongAsTheNoise() {
+        val baby = Phone(Role.BABY, "baby"); val parent = Phone(Role.PARENT, "parent")
+        val port = baby.on { baby.signaling.listen(0) }
+        val key = Crypto.randomBytes(32).toBase64()
+        parent.set { it.copy(playback = monster.hexe.schlummerfunk.common.Playback.ALERTS) }
+        baby.start(StoredPair("p", "Parent", Role.BABY, key, ""))
+        parent.start(StoredPair("p", "Baby", Role.PARENT, key, "", lan = listOf("127.0.0.1:$port")))
+        eventually("connected") { parent.state().babies.single().run { health == LinkHealth.OK && level > -90 } }
+        fun rings() = parent.state().run { ringing && problems.any { it.reason == AlarmReason.NOISE } }
+        fun tone() = parent.on { (parent.monitor as ParentMonitor).tone }
+        assertFalse(rings())
+        val room = Rtc.babyVoice
+        Rtc.babyVoice = { buffer -> for (i in 0 until buffer.capacity() / 2) { buffer.put(2 * i, 0); buffer.put(2 * i + 1, if (i % 16 < 8) 0x20 else 0xE0.toByte()) } }
+        eventually("rings") { rings() }
+        assertEquals(monster.hexe.schlummerfunk.monitor.AlarmPlayer.Tone.CHIME, tone())
+        val end = SystemClock.elapsedRealtime() + 50_000
+        while (SystemClock.elapsedRealtime() < end) { assertTrue("still rings", rings()); Thread.sleep(500) }
+        eventually("more clearly after a minute", 20) { tone() == monster.hexe.schlummerfunk.monitor.AlarmPlayer.Tone.ALARM }
+        Rtc.babyVoice = room
+        eventually("ends with the noise", 45) { !rings() }
     }
 
     /** A quiet tone of some seconds. */
@@ -612,11 +647,19 @@ class EndToEndTest {
         val reach = Reach(contacts = listOf(Contact("Oma", "+1 555 1234567", call = true, sms = true)))
         baby.on { baby.notifier.send(reach, "Test", 0, Channel.SMS) }
         eventually("SMS", 70) { baby.notifier.results[Channel.SMS] == true }
-        baby.on { baby.notifier.send(reach, "Test", 0, Channel.CALL) }
-        eventually("calls") { baby.notifier.inCall }
+        val voice = context.getSystemService(AudioManager::class.java)
+        fun callVolume() = voice.getStreamVolume(AudioManager.STREAM_VOICE_CALL)
+        val before = callVolume()
+        baby.on { baby.notifier.send(reach, "Test", 0, calls = false) }
+        Thread.sleep(3000)
+        assertFalse("a low battery calls nobody", baby.notifier.inCall)
+        baby.on { baby.notifier.send(reach, "Test", 0, Channel.CALL, quietly = true) }
+        eventually("calls") { baby.notifier.inCall && baby.notifier.calling }
+        eventually("quietly") { callVolume() == voice.getStreamMinVolume(AudioManager.STREAM_VOICE_CALL) }
         screenshot("7-call")
         @Suppress("DEPRECATION") context.getSystemService(android.telecom.TelecomManager::class.java).endCall()
-        eventually("call ends") { !baby.notifier.inCall }
+        eventually("call ends") { !baby.notifier.inCall && !baby.notifier.calling }
+        eventually("old volume") { callVolume() == before }
         assertEquals(true, baby.notifier.results[Channel.CALL])
     }
 
@@ -814,6 +857,7 @@ class EndToEndTest {
         assertTrue("asks before it stops", client.state.value.run { running && role == Role.BABY })
         tap(R.string.change_role)
         eventually("stopped and changed") { client.state.value.run { !running && role == Role.PARENT } }
+        eventually("the parents know that it was on purpose", 10) { parent.state().babies.single().stopped }
     }
 
     private fun startParentWithUserInterface(server: String = ""): Phone {
@@ -840,6 +884,11 @@ class EndToEndTest {
     @Test fun parentPhoneWithUserInterface() {
         val baby = startParentWithUserInterface()
         screenshot("6-parent-running")
+        // As if the phone had restarted by itself and nobody has unlocked it.
+        val manager = context.getSystemService(android.app.NotificationManager::class.java)
+        MonitorService.remindLocked(context)
+        eventually("calls for somebody") { manager.activeNotifications.any { it.id == 3 } }
+        manager.cancel(3)
         tap(R.string.more)
         Thread.sleep(1500)
         screenshot("6a-parent-more")

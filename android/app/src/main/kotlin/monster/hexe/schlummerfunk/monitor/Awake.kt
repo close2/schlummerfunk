@@ -115,6 +115,11 @@ class WatchdogReceiver : BroadcastReceiver() {
 /** After an update of the app or a reboot of the phone. */
 class RestartReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == Intent.ACTION_LOCKED_BOOT_COMPLETED) {
+            // Without a screen lock the other message follows at once.
+            if (!context.getSystemService(android.os.UserManager::class.java).isUserUnlocked) MonitorService.remindLocked(context)
+            return
+        }
         if (intent.action != Intent.ACTION_BOOT_COMPLETED && intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
         Diag.init(context)
         Diag.log("restart after ${intent.action}")

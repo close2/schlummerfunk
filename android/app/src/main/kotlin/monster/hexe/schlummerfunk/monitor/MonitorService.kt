@@ -68,13 +68,18 @@ class MonitorService : Service(), Signaling.Listener {
     private lateinit var discovery: Discovery
     private lateinit var blobs: Blobs
     private lateinit var notifier: Notifier
-    private val listeners = RemoteCallbackList<IMonitorListener>()
+    private val listeners = object : RemoteCallbackList<IMonitorListener>() {
+        override fun onCallbackDied(callback: IMonitorListener) { // the user interface has crashed
+            if (registeredCallbackCount == 0) scope.launch { (monitor as? ParentMonitor)?.nobodyWatches() }
+        }
+    }
 
     // Used on the monitor thread only.
     private var signaling: Signaling? = null
     private var signalingRole: Role? = null
     private var monitor: Monitor? = null
     private var pairing: Pairing? = null
+    private var farewell: kotlinx.coroutines.Job? = null
     private var pairingError: PairingState? = null
     private var networksOn = false
     private var relayKeyRejected = false
@@ -95,7 +100,9 @@ class MonitorService : Service(), Signaling.Listener {
         log = EventLog(this)
         notifier = Notifier(this, scope, log)
         blobs = blobs(this)
-        Quiet(this, store).off() // left over from a crash; it is switched on again at the start
+        // Left over from a crash. But then the child still sleeps next to the baby phone, so that waits until somebody opens the app.
+        if (!store.data.running || store.data.role != Role.BABY) Quiet(this, store).off()
+        MediaVolume(this, store).restore()
         if (!store.unreadable) store.data.let { d -> blobs.keepOnly((d.files.map { it.id } + d.pairs.map { it.photo } + d.settings.babyPhoto).toSet()) }
         awake = Awake(this)
         watchdog = Watchdog(this)
@@ -110,7 +117,7 @@ class MonitorService : Service(), Signaling.Listener {
                     (monitor as? BabyMonitor)?.sendLevel()?.also { dirty = true }
                     if (n % 2 == 0) tick()
                     publish()
-                } catch (e: RuntimeException) {
+                } catch (e: Exception) { // also a full storage
                     if (failures++ % 100 == 0) Diag.log("loop failed: ${e.stackTraceToString().take(1500)}")
                 }
             }
@@ -185,6 +192,8 @@ class MonitorService : Service(), Signaling.Listener {
         running = true
         lastTick = SystemClock.elapsedRealtime()
         store.update { it.copy(running = true) }
+        bootMarker(this).edit().putBoolean(MARK_PARENT, role == Role.PARENT).commit()
+        if (role == Role.PARENT) Quiet(this, store).off()
         awake.on()
         val s = openSignaling(role)
         val m = if (role == Role.BABY) BabyMonitor(this, scope, store, s, networks, log, blobs, notifier) { dirty = true }
@@ -204,13 +213,14 @@ class MonitorService : Service(), Signaling.Listener {
         running = false
         lastTick = 0
         store.update { it.copy(running = false) }
+        bootMarker(this).edit().clear().commit()
         log.add(LogKind.STOPPED)
         watchdog.off()
         awake.off()
         discovery.stopSearching()
         val s = signaling
         // Leave a moment for the farewell message.
-        scope.launch {
+        farewell = scope.launch {
             delay(300)
             if (monitor == null) store.data.pairs.forEach { s?.remove(it.id) }
             closeSignalingIfUnused()
@@ -275,7 +285,7 @@ class MonitorService : Service(), Signaling.Listener {
         try {
             m?.tick(now)
             if (m != null) lastTick = now // otherwise the watchdog starts everything again
-        } catch (e: RuntimeException) { // one bad tick must not end the night
+        } catch (e: Exception) { // one bad tick must not end the night
             if (failures++ % 100 == 0) Diag.log("tick failed: ${e.stackTraceToString().take(1500)}")
         }
         if (parent != null) {
@@ -290,6 +300,7 @@ class MonitorService : Service(), Signaling.Listener {
             } else discovery.stopSearching()
             if (parent != null && ticks % 120 == 0) rememberAddresses()
         }
+        if (ticks % 120 == 0) store.retry()
         if (monitor != null) updateStatus()
     }
 
@@ -318,8 +329,11 @@ class MonitorService : Service(), Signaling.Listener {
         when (command) {
             is Command.SetRole -> if (monitor == null) {
                 endPairing()
-                store.update { it.copy(role = command.role) }
+                Quiet(this, store).off()
+                bootMarker(this).edit().clear().commit()
+                store.update { it.copy(role = command.role, running = false) }
             }
+            Command.Opened -> if (monitor == null) Quiet(this, store).off()
             Command.Stop -> stopMonitor()
             Command.Silence -> parent?.silence()
             is Command.Save -> {
@@ -370,7 +384,8 @@ class MonitorService : Service(), Signaling.Listener {
                     if (it.id == command.id) it.copy(name = name.ifEmpty { it.name }, symbol = command.symbol, photo = command.photo, ownProfile = true) else it }) }
                 monitor?.onSettings(store.data.settings)
             }
-            is Command.TestReach -> notifier.send(store.data.settings.reach, getString(R.string.reach_test_text, store.data.settings.deviceName), 0, command.channel) { dirty = true }
+            is Command.TestReach -> notifier.send(store.data.settings.reach, getString(R.string.reach_test_text, store.data.settings.deviceName), 0, command.channel,
+                quietly = store.data.role == Role.BABY) { dirty = true }
             is Command.TestAlarm -> parent?.testAlarm(command.on) ?: testAlarm(command.on)
         }
     }
@@ -400,7 +415,7 @@ class MonitorService : Service(), Signaling.Listener {
         pairingError = null
         pairing?.close()
         pairing = null
-        closeSignalingIfUnused()
+        if (farewell?.isActive != true) closeSignalingIfUnused() // otherwise that follows in a moment
     }
 
     /**
@@ -571,7 +586,7 @@ class MonitorService : Service(), Signaling.Listener {
             .setCategory(Notification.CATEGORY_ALARM).setVisibility(Notification.VISIBILITY_PUBLIC).setOngoing(true)
             .setContentIntent(screen)
             // Small things do not light up a dark bedroom.
-            .apply { if (reasons.any { it.urgent || it == AlarmReason.NOISE || it == AlarmReason.MOTION }) setFullScreenIntent(screen, true) }
+            .apply { if (reasons.any { it.urgent || it == AlarmReason.NOISE || it == AlarmReason.MOTION || it == AlarmReason.DISTURBED }) setFullScreenIntent(screen, true) }
             .addAction(Notification.Action.Builder(null, getString(R.string.silence), silence).build()).build())
     }
 
@@ -591,7 +606,8 @@ class MonitorService : Service(), Signaling.Listener {
         private const val CHANNEL_ALARM = "alarm"
         // Android remembers the sound of a channel forever, so a new sound needs a new name.
         private const val CHANNEL_RESUME_PARENT = "resume-parent"
-        private const val CHANNEL_RESUME_BABY = "resume-baby"
+        private const val CHANNEL_RESUME_BABY = "resume-baby-dark"
+        private const val MARK_PARENT = "parent"
         private const val ID_STATUS = 1
         private const val ID_ALARM = 2
         private const val ID_RESUME = 3
@@ -630,6 +646,16 @@ class MonitorService : Service(), Signaling.Listener {
             askToResume(context, cause, stored.role)
         }
 
+        /** Readable before the phone is unlocked for the first time. Holds only whether this phone was watching as a parent phone. */
+        private fun bootMarker(context: Context) = context.createDeviceProtectedStorageContext().getSharedPreferences("boot", Context.MODE_PRIVATE)
+
+        /** The phone has restarted by itself at night. Until somebody unlocks it, this app can do nothing but call for that. */
+        fun remindLocked(context: Context) {
+            if (!bootMarker(context).getBoolean(MARK_PARENT, false)) return
+            createChannels(context)
+            askToResume(context, Cause.BOOT, Role.PARENT)
+        }
+
         /** The parent phone rings until somebody looks. The baby phone stays silent and dark: the parent phone tells the parents. */
         private fun askToResume(context: Context, cause: Cause, role: Role?) {
             Diag.log("asking the user to resume after $cause")
@@ -638,8 +664,9 @@ class MonitorService : Service(), Signaling.Listener {
             context.getSystemService(NotificationManager::class.java).notify(ID_RESUME,
                 Notification.Builder(context, if (role == Role.BABY) CHANNEL_RESUME_BABY else CHANNEL_RESUME_PARENT).setSmallIcon(R.drawable.ic_status)
                     .setContentTitle(context.getString(R.string.resume_title)).setContentText(context.getString(R.string.resume_text))
-                    .setCategory(Notification.CATEGORY_ALARM).setVisibility(Notification.VISIBILITY_PUBLIC)
+                    .setCategory(if (role == Role.BABY) Notification.CATEGORY_STATUS else Notification.CATEGORY_ALARM).setVisibility(Notification.VISIBILITY_PUBLIC)
                     .setContentIntent(open).setAutoCancel(true)
+                    .setOnlyAlertOnce(cause == Cause.BOOT) // it rings already since before the phone was unlocked
                     .apply { if (role != Role.BABY) setFullScreenIntent(open, true) }
                     .build().apply { if (role != Role.BABY) flags = flags or Notification.FLAG_INSISTENT })
         }
@@ -650,10 +677,11 @@ class MonitorService : Service(), Signaling.Listener {
             manager.createNotificationChannel(NotificationChannel(CHANNEL_ALARM, context.getString(R.string.channel_alarm), NotificationManager.IMPORTANCE_HIGH)
                 .apply { setSound(null, null); enableVibration(false) }) // AlarmPlayer does this
             manager.deleteNotificationChannel("resume")
+            manager.deleteNotificationChannel("resume-baby") // was able to light up the screen
             val chime = Uri.parse("android.resource://${context.packageName}/raw/${context.resources.getResourceEntryName(R.raw.chime)}")
             manager.createNotificationChannel(NotificationChannel(CHANNEL_RESUME_PARENT, context.getString(R.string.channel_resume), NotificationManager.IMPORTANCE_HIGH)
                 .apply { setSound(chime, AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build()); enableVibration(true) })
-            manager.createNotificationChannel(NotificationChannel(CHANNEL_RESUME_BABY, context.getString(R.string.channel_resume_baby), NotificationManager.IMPORTANCE_HIGH)
+            manager.createNotificationChannel(NotificationChannel(CHANNEL_RESUME_BABY, context.getString(R.string.channel_resume_baby), NotificationManager.IMPORTANCE_LOW)
                 .apply { setSound(null, null); enableVibration(false) })
         }
 
@@ -664,6 +692,8 @@ class MonitorService : Service(), Signaling.Listener {
             AlarmReason.MICROPHONE -> R.string.alarm_microphone
             AlarmReason.PLAYBACK -> R.string.alarm_playback
             AlarmReason.MUTED -> R.string.alarm_muted
+            AlarmReason.OUTPUT -> R.string.alarm_output
+            AlarmReason.DISTURBED -> R.string.alarm_disturbed
             AlarmReason.NOISE -> R.string.alarm_noise
             AlarmReason.MOTION -> R.string.alarm_motion
             AlarmReason.BABY_BATTERY -> R.string.alarm_baby_battery

@@ -31,7 +31,7 @@ class SignalingTest {
         val signaling = Signaling(scope, role, this)
         private val sequence = SignalSequence()
         init { open += this }
-        override fun onSignal(id: String, signal: Signal) { signals += signal }
+        override fun onSignal(id: String, signal: Signal) { signals += signal; check(signal.k != "bad") { "a fault" } }
         override fun onReachable(id: String) { reachable++ }
         override fun onStateChanged() {}
         override fun onServerError(url: String, code: String) { errors += code }
@@ -80,6 +80,18 @@ class SignalingTest {
         // The baby phone restarts the network: the parent connects again.
         onThread { parent.signaling.onNetworkChange() }
         eventually("again") { onThread { parent.signaling.connectLan() }; parent.send("again"); baby.signals.any { it.k == "again" } }
+    }
+
+    @Test fun oneFaultDoesNotEndTheConnection() {
+        val port = freePort()
+        startServer(port)
+        val baby = Phone(Role.BABY); val parent = Phone(Role.PARENT)
+        for (p in listOf(baby, parent)) onThread { p.signaling.add("p", key, "ws://127.0.0.1:$port", null) }
+        eventually("reachable") { parent.reachable > 0 && baby.reachable > 0 }
+        parent.send("bad")
+        eventually("fault") { baby.signals.any { it.k == "bad" } && baby.errors.isNotEmpty() }
+        parent.send("good")
+        eventually("goes on") { baby.signals.any { it.k == "good" } }
     }
 
     @Test fun strangersOnTheLanAreThrownOut() {

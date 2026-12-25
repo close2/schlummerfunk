@@ -120,6 +120,7 @@ fun ParentPhoneView(state: UiState, client: Client, requestMic: () -> Boolean) {
             val name = state.babies.find { it.id == p.source }?.name
             Notice(R.drawable.ic_warning, (if (name != null) "$name: " else "") + stringResource(MonitorService.alarmText(p.reason)), if (p.reason.urgent) Bad else Warn)
             if (p.reason == AlarmReason.MUTED) FilledTonalButton({ raiseVolume(context) }) { Text(stringResource(R.string.louder)) }
+            if (p.reason == AlarmReason.DISTURBED) FilledTonalButton({ open(context, android.content.Intent("android.settings.ZEN_MODE_SETTINGS")) }) { Text(stringResource(R.string.fix)) }
         }
         if (state.ringing) Button({ client.send(Command.Silence) }, Modifier.fillMaxWidth().heightIn(min = 64.dp)) {
             Text(stringResource(R.string.silence), style = MaterialTheme.typography.titleMedium)

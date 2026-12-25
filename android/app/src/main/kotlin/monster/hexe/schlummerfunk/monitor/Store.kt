@@ -57,6 +57,11 @@ data class Stored(
     val quieted: Boolean = false,
     /** Id of this app's own "do not disturb" profile. */
     val zenRule: String = "",
+    /** Which version of this app's profile Android has. */
+    val zenVersion: Int = 0,
+    /** Media volume before the app has changed it, and what it was changed to. -1: not changed. */
+    val mediaBefore: Int = -1,
+    val mediaSet: Int = -1,
     /** Baby phone: sounds that parents have sent. */
     val files: List<SoundFile> = emptyList(),
 )
@@ -112,7 +117,14 @@ class Store(context: Context, name: String = "store.bin") {
         return Stored()
     }
 
+    /** The latest change exists only in memory. */
+    private var failed = false
+
+    /** Perhaps there is space again. */
+    fun retry() { if (failed) save() }
+
     private fun save() {
+        failed = true
         if (unreadable) { // perhaps it can be read after a restart of the phone, so keep it
             unreadable = false
             try { file.baseFile.copyTo(File(file.baseFile.path + ".unreadable"), true) } catch (_: IOException) { }
@@ -126,12 +138,14 @@ class Store(context: Context, name: String = "store.bin") {
         } catch (e: ProviderException) {
             return Diag.log("store cannot be encrypted: ${e.javaClass.simpleName}")
         }
-        val out = file.startWrite()
+        var out: java.io.FileOutputStream? = null
         try {
+            out = file.startWrite()
             out.write(bytes)
             file.finishWrite(out)
+            failed = false
         } catch (e: IOException) {
-            file.failWrite(out)
+            out?.let(file::failWrite)
             Diag.log("store cannot be written: ${e.message}")
         }
     }
@@ -149,7 +163,8 @@ class EventLog(context: Context) {
         val limit = System.currentTimeMillis() - 14 * 24 * 3600_000L
         val entries = read()
         if (entries.any { it.time < limit } || entries.size > 5000) {
-            file.writeText(entries.filter { it.time >= limit }.takeLast(4000).joinToString("") { AppJson.encodeToString(LogEntry.serializer(), it) + "\n" })
+            try { file.writeText(entries.filter { it.time >= limit }.takeLast(4000).joinToString("") { AppJson.encodeToString(LogEntry.serializer(), it) + "\n" }) }
+            catch (_: IOException) { } // storage is full
         }
     }
 

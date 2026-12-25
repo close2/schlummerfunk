@@ -70,6 +70,8 @@ data class Live(
     val snd: String? = null,
     /** Of a level: this is certainly not the baby. */
     val oth: Boolean? = null,
+    /** Of a level: while a soothing sound plays, only something louder than this is the baby. */
+    val flr: Float? = null,
 ) {
     companion object {
         const val HEARTBEAT = "hb"

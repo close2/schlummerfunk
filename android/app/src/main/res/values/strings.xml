@@ -227,6 +227,11 @@
     <string name="kind_smoke">Smoke alarm?</string>
     <string name="kind_unknown">Noise</string>
     <string name="alarm_playback">This phone cannot play the sound</string>
+    <string name="alarm_output">The baby can now be heard from another device</string>
+    <string name="alarm_disturbed">“Do not disturb” silences the baby or the alarm</string>
+    <string name="check_storage">There is enough storage</string>
+    <string name="bad_storage">The storage of this phone is almost full</string>
+    <string name="check_storage_text">Otherwise monitoring may not continue by itself after an error.</string>
     <string name="alarm_muted">The volume of this phone is at zero</string>
     <string name="channel_resume_baby">Monitoring interrupted (baby phone)</string>
     <string name="check_short">Night check</string>
@@ -284,7 +289,7 @@
     <string name="reach_number">Phone number</string>
     <string name="reach_bad_number">This is not a usable phone number. Emergency numbers cannot be called.</string>
     <string name="reach_call">Call</string>
-    <string name="reach_call_text">The call starts on loudspeaker, so you hear the room at once. It ends after 5 minutes. Calls and SMS cost what your contract says. If the problem remains, it tries again.</string>
+    <string name="reach_call_text">The call starts on loudspeaker, so you hear the room at once. On the baby phone you can hardly be heard, so that your baby is not woken. A low battery is only written about. It ends after 5 minutes. Calls and SMS cost what your contract says. If the problem remains, it tries again.</string>
     <string name="reach_test">Send a test message</string>
     <string name="reach_test_call">Test call now</string>
     <string name="reach_test_sms">Send a test SMS</string>

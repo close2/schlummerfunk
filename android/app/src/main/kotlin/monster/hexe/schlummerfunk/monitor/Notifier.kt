@@ -11,6 +11,7 @@ import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.telecom.TelecomManager
 import android.telephony.SmsManager
 import android.telephony.SubscriptionManager
@@ -45,11 +46,15 @@ class Notifier(private val context: Context, private val scope: CoroutineScope, 
     /** During a call Android keeps the microphone from this app. */
     val inCall: Boolean get() = audio.mode == AudioManager.MODE_IN_CALL || audio.mode == AudioManager.MODE_IN_COMMUNICATION || audio.mode == AudioManager.MODE_RINGTONE
 
+    /** This app itself has placed the call. */
+    val calling: Boolean get() = hanging?.isActive == true && inCall
+
     /**
      * All messages at once, and a call to one person: every [round] to the next one.
-     * [done]: whether anything worked. [only]: a test of one channel.
+     * [done]: whether anything worked. [only]: a test of one channel. [calls]: false if only messages are wanted.
+     * [quietly]: the child sleeps next to this phone, so the call is as quiet as Android allows.
      */
-    fun send(reach: Reach, text: String, round: Int, only: Channel? = null, done: (Boolean) -> Unit = {}) {
+    fun send(reach: Reach, text: String, round: Int, only: Channel? = null, calls: Boolean = true, quietly: Boolean = false, done: (Boolean) -> Unit = {}) {
         val people = reach.contacts.filter { isPhoneNumber(it.number) }
         val jobs = buildList<Pair<Channel, suspend () -> Boolean>> {
             if (reach.telegramToken.isNotEmpty() && reach.telegramChat.isNotEmpty()) add(Channel.TELEGRAM to suspend { telegram(reach, text) })
@@ -60,8 +65,8 @@ class Notifier(private val context: Context, private val scope: CoroutineScope, 
             val sms = people.filter { it.sms }
             // One after the other, and even if one fails the others get theirs.
             if (sms.isNotEmpty()) add(Channel.SMS to suspend { sms.map { sms(clean(it.number), text) }.any { it } })
-            val calls = people.filter { it.call }
-            if (calls.isNotEmpty()) add(Channel.CALL to suspend { call(clean(calls[round % calls.size].number)) })
+            val called = people.filter { calls && it.call }
+            if (called.isNotEmpty()) add(Channel.CALL to suspend { call(clean(called[round % called.size].number), quietly) })
         }.filter { only == null || it.first == only }
         if (jobs.isEmpty()) return done(false)
         scope.launch {
@@ -83,14 +88,14 @@ class Notifier(private val context: Context, private val scope: CoroutineScope, 
     private fun granted(p: String) = context.checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
 
     /** On the loudspeaker, so that the other person hears the child at once. */
-    private fun call(number: String): Boolean {
+    private fun call(number: String, quietly: Boolean): Boolean {
         if (telecom == null || !granted(Manifest.permission.CALL_PHONE)) return false
         if (inCall) return true // somebody is on the phone already
         return try {
             telecom.placeCall(Uri.fromParts("tel", number, null), Bundle().apply { putBoolean(TelecomManager.EXTRA_START_CALL_WITH_SPEAKERPHONE, true) })
             Diag.log("calling")
             hanging?.cancel()
-            hanging = scope.launch { hangUpLater() }
+            hanging = scope.launch { hangUpLater(quietly) }
             true
         } catch (e: SecurityException) {
             Diag.log("call refused")
@@ -99,14 +104,33 @@ class Notifier(private val context: Context, private val scope: CoroutineScope, 
     }
 
     /** A mailbox must not occupy the line all night. Only this call is ended, never a later one of the user. */
-    private suspend fun hangUpLater() {
-        var started = false
-        for (i in 0 until CALL_MS / 1000) {
-            delay(1000)
-            if (inCall) started = true else if (started || i > 30) return
-        }
-        hangUp()
+    private suspend fun hangUpLater(quietly: Boolean) {
+        var startedAt = 0L
+        var before: Int? = null
+        val least = audio.getStreamMinVolume(AudioManager.STREAM_VOICE_CALL)
+        val begin = SystemClock.elapsedRealtime()
+        try {
+            while (true) {
+                delay(100)
+                val now = SystemClock.elapsedRealtime()
+                if (now - begin > CALL_MS) return hangUp()
+                if (!inCall) { if (startedAt != 0L || now - begin > 30_000) return else continue }
+                if (startedAt == 0L) startedAt = now
+                // Every output has its own volume, and the loudspeaker is switched on a moment later. After that somebody may turn it up.
+                if (quietly && now - startedAt < 15_000) {
+                    val volume = audio.getStreamVolume(AudioManager.STREAM_VOICE_CALL)
+                    if (volume > least) {
+                        if (before == null) before = volume
+                        callVolume(least)
+                    }
+                }
+            }
+        } finally { before?.let { if (!inCall) callVolume(it) } }
     }
+
+    private fun callVolume(volume: Int) = try {
+        audio.setStreamVolume(AudioManager.STREAM_VOICE_CALL, volume, 0)
+    } catch (e: SecurityException) { Diag.log("cannot change the call volume") }
 
     private fun hangUp() {
         if (!inCall || !granted(Manifest.permission.ANSWER_PHONE_CALLS)) return

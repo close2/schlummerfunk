@@ -187,6 +187,8 @@ data class UiState(
 sealed interface Command {
     @Serializable data class SetRole(val role: Role?) : Command
     @Serializable data object Stop : Command
+    /** Somebody looks at the app. */
+    @Serializable data object Opened : Command
     @Serializable data object Silence : Command
     @Serializable data class Save(val settings: Settings) : Command
     @Serializable data object CreateInvite : Command

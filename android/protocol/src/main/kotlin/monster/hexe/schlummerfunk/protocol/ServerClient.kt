@@ -145,7 +145,8 @@ class ServerClient(
                     } else {
                         // The relay credentials expire after a day. If the server was busy, ask earlier.
                         if (it.t == "ice") nextIce = time + if (relayKey != null && it.relay != true) ICE_RETRY else ICE_REFRESH
-                        handle(it)
+                        // One bad message must not end the connection for the whole night.
+                        try { handle(it) } catch (e: RuntimeException) { listener.onServerError(this, "message ${it.t}: $e") }
                     }
                 }
                 if (time - lastHeard > SILENCE_LIMIT) return reached

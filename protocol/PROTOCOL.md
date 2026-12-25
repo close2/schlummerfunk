@@ -64,7 +64,7 @@ All are pre-negotiated. Messages are JSON with a kind `k`.
 | `k` | Direction | Content |
 |---|---|---|
 | `hb` | both, every 2 s | `n` counter, `bat` percent, `chg` charging, `hot`, `mic` (`ok`, `silent`, `dead`), `video`, `sound` |
-| `lvl` | baby → parent, 4/s | `db`: loudest 20 ms since the last message, dBFS; `snd`: recognised kind of sound (`cry`, `dog`, … `unknown`), missing while undecided; `oth`: true if it is certainly not the baby |
+| `lvl` | baby → parent, 4/s | `db`: loudest 20 ms since the last message, dBFS; `snd`: recognised kind of sound (`cry`, `dog`, … `unknown`), missing while undecided; `oth`: true if it is certainly not the baby; `flr`: only while a soothing sound plays, dBFS: anything quieter may be that sound and is no reason for an alert |
 
 **`ctl`** (id 1, reliable, ordered)
 

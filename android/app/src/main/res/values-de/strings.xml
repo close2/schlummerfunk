@@ -226,6 +226,11 @@
     <string name="kind_smoke">Rauchmelder?</string>
     <string name="kind_unknown">Geräusch</string>
     <string name="alarm_playback">Dieses Handy kann den Ton nicht abspielen</string>
+    <string name="alarm_output">Dein Baby ist jetzt über ein anderes Gerät zu hören</string>
+    <string name="alarm_disturbed">„Bitte nicht stören“ schaltet das Baby oder den Alarm stumm</string>
+    <string name="check_storage">Es ist genug Speicher frei</string>
+    <string name="bad_storage">Der Speicher dieses Handys ist fast voll</string>
+    <string name="check_storage_text">Sonst geht die Überwachung nach einem Fehler vielleicht nicht von selbst weiter.</string>
     <string name="alarm_muted">Die Lautstärke dieses Handys ist auf null</string>
     <string name="channel_resume_baby">Überwachung unterbrochen (Babyhandy)</string>
     <string name="check_short">Nacht-Check</string>
@@ -283,7 +288,7 @@
     <string name="reach_number">Telefonnummer</string>
     <string name="reach_bad_number">Das ist keine brauchbare Telefonnummer. Notrufnummern können nicht angerufen werden.</string>
     <string name="reach_call">Anruf</string>
-    <string name="reach_call_text">Der Anruf startet mit Lautsprecher, du hörst also sofort das Zimmer. Er endet nach 5 Minuten. Anrufe und SMS kosten, was dein Vertrag vorsieht. Besteht das Problem weiter, versucht es die App erneut.</string>
+    <string name="reach_call_text">Der Anruf startet mit Lautsprecher, du hörst also sofort das Zimmer. Auf dem Babyhandy bist du kaum zu hören, damit dein Baby nicht aufwacht. Bei schwachem Akku wird nur geschrieben. Er endet nach 5 Minuten. Anrufe und SMS kosten, was dein Vertrag vorsieht. Besteht das Problem weiter, versucht es die App erneut.</string>
     <string name="reach_test">Testnachricht senden</string>
     <string name="reach_test_call">Jetzt Testanruf</string>
     <string name="reach_test_sms">Test-SMS senden</string>

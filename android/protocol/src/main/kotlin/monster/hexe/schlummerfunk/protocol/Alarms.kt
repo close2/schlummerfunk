@@ -19,11 +19,15 @@ enum class AlarmReason(val urgent: Boolean = false, val repeats: Boolean = false
     PLAYBACK(urgent = true, repeats = true),
     /** The volume of this phone is at zero. */
     MUTED(brief = true),
+    /** The sound of the baby has moved to headphones, a car or the like. */
+    OUTPUT(brief = true),
+    /** "Do not disturb" silences this app. Perhaps only the screen can still tell. */
+    DISTURBED(brief = true, reminds = true),
     /** There was no connection since the start. Probably somebody is setting things up and holds the phone, but maybe not. */
     NOT_CONNECTED(brief = true, reminds = true),
     /** Somebody has pressed "stop" on the baby phone. */
     STOPPED(brief = true),
-    NOISE,
+    NOISE(repeats = true),
     MOTION,
     BABY_BATTERY,
     BABY_UNPLUGGED,
@@ -90,13 +94,19 @@ class AlarmBook(private val repeatMs: Long = 5 * 60_000L, private val briefMs: L
         val since = entry.since ?: now.also { entry.since = it }
         if (key.second.brief && entry.silencedAt == null && now - since >= briefMs) entry.silencedAt = now
         val silenced = entry.silencedAt
-        if (silenced != null && key.second.repeats && now - silenced >= repeatMs) entry.silencedAt = null
+        if (silenced != null && key.second.repeats && now - silenced >= repeatMs) {
+            entry.silencedAt = null
+            entry.since = now
+        }
         if (silenced != null && key.second.reminds && !entry.confirmed && now - silenced >= remindMs) {
             entry.silencedAt = null
             entry.since = now
         }
         key.takeIf { entry.silencedAt == null }
     }
+
+    /** For how long it has been ringing. */
+    fun age(source: String, reason: AlarmReason, now: Long): Long = entries[source to reason]?.takeIf { it.silencedAt == null }?.since?.let { now - it } ?: 0
 
     fun active(): List<Pair<String, AlarmReason>> = entries.keys.toList()
 }

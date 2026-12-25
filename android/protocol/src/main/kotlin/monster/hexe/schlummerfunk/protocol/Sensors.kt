@@ -119,6 +119,74 @@ class NoiseGate {
     }
 }
 
+/**
+ * How loud the soothing sound of the baby phone is at its own microphone, so that it does not count as a noisy baby.
+ * Takes the quietest moments: between two cries only the sound itself remains. In doubt the baby counts.
+ */
+class SoundFloor {
+    private val levels = ArrayDeque<Float>()
+    private var change = -1L
+    private var startedAt = 0L
+    private var learned: Float? = null
+
+    /**
+     * Returns from which level on a noise is louder than the sound. Null: there is no sound.
+     * [changedAt]: when the sound started or became louder or quieter.
+     */
+    fun onLevel(now: Long, db: Float, playing: Boolean, changedAt: Long): Float? {
+        if (!playing) {
+            change = -1
+            return null
+        }
+        if (changedAt != change) {
+            change = changedAt
+            startedAt = now
+            learned = null
+            levels.clear()
+        }
+        if (now - startedAt >= SETTLE_MS) levels.addLast(db) // it does not start at once
+        if (levels.size > WINDOW) levels.removeFirst()
+        if (now - startedAt < FIRST_MS || levels.isEmpty()) return LIMIT_DB
+        val quietest = levels.sorted()[levels.size / 20]
+        val known = learned
+        // Later it never rises: a baby that cries for long must not become part of the sound.
+        if (known == null && now - startedAt >= LEARN_MS) learned = quietest
+        return minOf(if (known == null) quietest + MARGIN_DB else minOf(quietest, known) + MARGIN_DB, LIMIT_DB)
+    }
+
+    companion object {
+        private const val WINDOW = 120
+        private const val SETTLE_MS = 2_000L
+        private const val FIRST_MS = 5_000L
+        private const val LEARN_MS = 30_000L
+        const val MARGIN_DB = 8f
+        /** Something this loud always counts, whatever is playing. */
+        const val LIMIT_DB = -20f
+    }
+}
+
+/** Decides when somebody has to be told that the baby is noisy, also while a soothing sound plays. */
+class NoiseAlert {
+    private val gate = NoiseGate()
+    private var aboveAt = -10_000L
+
+    /** The baby is noisy right now, and it was more than a single bang. */
+    val active: Boolean get() = gate.open && gate.alerted
+
+    /**
+     * [floor]: of [SoundFloor]. [counts]: the noise is louder than [threshold] and was not ignored.
+     * [late]: that decision may arrive after the noise. Returns true once per noise.
+     */
+    fun onLevel(now: Long, db: Float, threshold: Float, floor: Float?, counts: Boolean, late: Boolean): Boolean {
+        val limit = max(threshold, floor ?: SILENCE_DB)
+        if (db >= limit) aboveAt = now
+        val real = counts && (floor == null || now - aboveAt <= if (late) LATE_MS else 0L)
+        return gate.onLevel(now, if (real) max(db, limit) else SILENCE_DB, limit)
+    }
+
+    private companion object { const val LATE_MS = 2_500L }
+}
+
 /** Compares small brightness images. The caller scales camera frames down to [WIDTH] x [HEIGHT]. */
 class MotionDetector {
     private var background: FloatArray? = null

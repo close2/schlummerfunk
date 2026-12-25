@@ -51,7 +51,12 @@ class Quiet(private val context: Context, private val store: Store?) {
             if (id.isEmpty() || manager.getAutomaticZenRule(id) == null) {
                 manager.automaticZenRules.keys.forEach { runCatching { manager.removeAutomaticZenRule(it) } } // of an earlier installation or version
                 id = manager.addAutomaticZenRule(rule()) ?: return
-                store.update { it.copy(zenRule = id) }
+                store.update { it.copy(zenRule = id, zenVersion = VERSION) }
+                active = false
+            } else if (store.data.zenVersion < VERSION) {
+                // Android keeps what the user has changed.
+                if (Build.VERSION.SDK_INT >= 35) manager.updateAutomaticZenRule(id, rule())
+                store.update { it.copy(zenVersion = VERSION) }
                 active = false
             }
             if (active) return
@@ -84,13 +89,18 @@ class Quiet(private val context: Context, private val store: Store?) {
         val screen = ComponentName(context, MainActivity::class.java)
         // Older versions let some apps through in every other mode, and their profiles cannot be edited by the user.
         if (Build.VERSION.SDK_INT < 35) return AutomaticZenRule(name, null, screen, condition, null, NotificationManager.INTERRUPTION_FILTER_ALARMS, true)
-        val nobody = ZenPolicy.Builder().disallowAllSounds().allowAlarms(true).allowMedia(true).allowPriorityChannels(false).build()
+        val nobody = ZenPolicy.Builder().disallowAllSounds().allowAlarms(true).allowMedia(true).allowPriorityChannels(false)
+            // What makes no sound shall not light up the room either.
+            .showFullScreenIntent(false).showPeeking(false).showInAmbientDisplay(false).showLights(false).build()
         return AutomaticZenRule.Builder(name, condition).setConfigurationActivity(screen).setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_PRIORITY)
             .setZenPolicy(nobody).setType(AutomaticZenRule.TYPE_OTHER).setIconResId(R.drawable.ic_status)
             .setTriggerDescription(context.getString(R.string.zen_when)).build()
     }
 
     companion object {
+        /** Of [rule]. */
+        private const val VERSION = 1
+
         private val NotificationManager.disturbs get() = currentInterruptionFilter.let { it != NotificationManager.INTERRUPTION_FILTER_ALL && it != NotificationManager.INTERRUPTION_FILTER_UNKNOWN }
 
         /** What counts now, from all profiles together. */

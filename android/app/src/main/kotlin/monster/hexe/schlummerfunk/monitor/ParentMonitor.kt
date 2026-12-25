@@ -36,6 +36,7 @@ import monster.hexe.schlummerfunk.protocol.LinkWatch
 import monster.hexe.schlummerfunk.protocol.Live
 import monster.hexe.schlummerfunk.protocol.MicMeter
 import monster.hexe.schlummerfunk.protocol.NoiseFilter
+import monster.hexe.schlummerfunk.protocol.NoiseAlert
 import monster.hexe.schlummerfunk.protocol.NoiseGate
 import monster.hexe.schlummerfunk.protocol.PROTOCOL_MIN_VERSION
 import monster.hexe.schlummerfunk.protocol.PROTOCOL_VERSION
@@ -80,6 +81,12 @@ class ParentMonitor(
     private val output = Output(context)
     private var external: String? = null
     private var mutedSince = 0L
+    private var disturbedSince = 0L
+    private val notifications = context.getSystemService(android.app.NotificationManager::class.java)
+    /** The headphones or the like that the parents know about. */
+    private var knownOutput: String? = null
+    private var outputSince = 0L
+    private var outputGoneAt = 0L
     @Volatile private var playedAt = 0L
     private var playbackExpectedSince = 0L
     private var playbackFailedAt = 0L
@@ -89,6 +96,8 @@ class ParentMonitor(
     private var beat = 0
     var ringing: List<Pair<String, AlarmReason>> = emptyList()
         private set
+    /** For tests. */
+    val tone: AlarmPlayer.Tone get() = player.tone
     private var testUntil = 0L
     private val escalation = Escalation()
 
@@ -96,8 +105,13 @@ class ParentMonitor(
 
     override fun start() {
         build()
+        knownOutput = output.external()
+        nobodyWatches() // left over from a crash
         onPairsChanged()
     }
+
+    /** The user interface is gone: camera and light of the baby phone must not stay on. */
+    fun nobodyWatches() = store.data.pairs.filter { it.role == Role.PARENT && it.want.video }.forEach { setWant(it.id, it.want.copy(video = false)) }
 
     private fun build() {
         rtc = Rtc(context, Role.PARENT, onPlayed = { _, _, _ -> playedAt = SystemClock.elapsedRealtime() }) { pcm, rate, channels -> voice.onSamples(pcm, rate, channels) }
@@ -135,6 +149,27 @@ class ParentMonitor(
         if (!output.muted || settings.playback == Playback.ALERTS || babies.isEmpty()) mutedSince = 0
         else if (mutedSince == 0L) mutedSince = now
         alarms.set("", AlarmReason.MUTED, mutedSince != 0L && now - mutedSince > 8_000) // not while somebody is just turning it
+        // For example a schedule that begins at night.
+        if (babies.isEmpty() || !Quiet.mutesUs(notifications)) disturbedSince = 0 else if (disturbedSince == 0L) disturbedSince = now
+        if (alarms.set("", AlarmReason.DISTURBED, disturbedSince != 0L && now - disturbedSince > 8_000)) Diag.log("\"do not disturb\" silences this app")
+        checkMoved(now)
+    }
+
+    /** A car or a speaker connects at night, and the sound of the baby goes there. */
+    private fun checkMoved(now: Long) {
+        val device = external
+        if (device == null) {
+            outputSince = 0
+            if (outputGoneAt == 0L) outputGoneAt = now
+            if (now - outputGoneAt > 10 * 60_000) knownOutput = null // a bad connection is not news every minute
+            return
+        }
+        outputGoneAt = 0
+        if (device == knownOutput) { outputSince = 0; return }
+        if (outputSince == 0L) outputSince = now
+        if (now - outputSince < 3_000) return
+        knownOutput = device
+        if (settings.playback != Playback.ALERTS && babies.isNotEmpty()) raise("", AlarmReason.OUTPUT, 30_000)
     }
 
     override fun stop(byUser: Boolean) {
@@ -273,6 +308,8 @@ class ParentMonitor(
         ringing = alarms.ringing(now)
         val tone = when {
             now < testUntil || ringing.any { it.second.urgent } -> AlarmPlayer.Tone.ALARM
+            // Without sound from the baby a soft chime alone may not wake anybody.
+            settings.playback == Playback.ALERTS && ringing.any { it.second == AlarmReason.NOISE && alarms.age(it.first, it.second, now) > INSIST_MS } -> AlarmPlayer.Tone.ALARM
             ringing.isNotEmpty() -> AlarmPlayer.Tone.CHIME
             else -> AlarmPlayer.Tone.NONE
         }
@@ -288,6 +325,7 @@ class ParentMonitor(
     private companion object {
         /** Barking for ten minutes is one entry, not a hundred. */
         const val SAME_NOISE_MS = 120_000L
+        const val INSIST_MS = 60_000L
         const val LONG_GAP_MS = 5 * 60_000L
     }
 
@@ -298,7 +336,9 @@ class ParentMonitor(
         private var resetAt = 0L
         private var watch = LinkWatch(SystemClock.elapsedRealtime())
         private val battery = BatteryWatch()
+        /** Opens the playback, the other one alarms. Only that one leaves out a soothing sound. */
         private val gate = NoiseGate()
+        private val noise = NoiseAlert()
         private val filter = NoiseFilter()
         private var quietSince = if (resumed) pair?.quietSince ?: 0 else 0L
         private var quietStored = 0L
@@ -516,10 +556,11 @@ class ParentMonitor(
                     // A bark is over before it is recognised.
                     if (verdict != null && now - loudAt < 1500) heard(verdict.kind, settings.filterOthers && verdict.other && !(loud && counts))
                     if (counts) lastNoise = System.currentTimeMillis()
-                    val alert = gate.onLevel(now, if (counts) maxOf(level, threshold) else -96f, threshold)
-                    if (counts && gate.alerted) awake()
-                    if (alert) {
-                        log.add(LogKind.NOISE, name)
+                    gate.onLevel(now, if (counts) maxOf(level, threshold) else -96f, threshold)
+                    if (noise.onLevel(now, level, threshold, message.flr, counts, late = settings.filterOthers)) log.add(LogKind.NOISE, name)
+                    if (noise.active) {
+                        if (counts) awake()
+                        // Again and again, so that it rings as long as the baby cries.
                         if (settings.noiseAlert || settings.playback == Playback.ALERTS) raise(id, AlarmReason.NOISE, 30_000)
                     }
                     if (open != gate.open) applyVolume()

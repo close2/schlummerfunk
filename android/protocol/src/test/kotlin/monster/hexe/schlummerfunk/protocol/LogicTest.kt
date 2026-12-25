@@ -150,7 +150,7 @@ class LogicTest {
         val book = AlarmBook(300_000)
         assertTrue(book.set("a", AlarmReason.CONNECTION, true))
         assertFalse(book.set("a", AlarmReason.CONNECTION, true))
-        book.set("a", AlarmReason.NOISE, true)
+        book.set("a", AlarmReason.MOTION, true)
         assertEquals(2, book.ringing(0).size)
         book.silence(0)
         assertTrue(book.ringing(299_999).isEmpty())
@@ -230,6 +230,49 @@ class LogicTest {
         feed(5250, 20_000, -60f); assertFalse(gate.open); assertEquals(0, alerts)
         feed(20_000, 30_000, -20f); assertEquals("one alert per crying", 1, alerts)
         feed(30_000, 60_000, -60f); feed(60_000, 62_000, -20f); assertEquals(2, alerts)
+    }
+
+    @Test fun soothingSoundIsNotTheBaby() {
+        val limit = NoiseGate.threshold(50)
+        val random = Random(3)
+        /** Runs a night in steps of 250 ms and returns the seconds in which somebody would be told. */
+        fun alerts(seconds: Int, late: Boolean = false, playing: (Int) -> Boolean = { true }, changed: (Int) -> Long = { 1 }, level: (Int) -> Float): Set<Int> {
+            val floor = SoundFloor(); val alert = NoiseAlert(); val result = sortedSetOf<Int>()
+            for (i in 0 until seconds * 4) {
+                val s = i / 4; val now = 100_000L + i * 250
+                val db = level(i)
+                alert.onLevel(now, db, limit, floor.onLevel(now, db, playing(s), changed(s)), db >= limit, late)
+                if (alert.active) result += s
+            }
+            return result
+        }
+        fun rain(db: Float) = db + random.nextInt(-10, 11) / 10f
+        /** Cries of about a second with a short breath in between. */
+        fun cry(i: Int, db: Float, behind: Float) = if (i % 6 < 5) db else rain(behind)
+
+        assertEquals("rain alone", emptySet<Int>(), alerts(3600) { rain(-32f) })
+        assertTrue("without any sound it is a baby", alerts(20, playing = { false }) { rain(-32f) }.size > 15)
+        val cries = alerts(400) { i -> if (i / 4 in 200..260) cry(i, -22f, -32f) else rain(-32f) }
+        assertTrue("$cries", cries.first() in 200..203 && cries.last() in 260..269 && cries.size > 60)
+        assertTrue("the baby cries already when the sound starts", alerts(120) { cry(it, -22f, -35f) }.let { it.first() < 10 && it.size > 100 })
+        assertTrue("and never becomes part of it", 3590 in alerts(3600) { if (it / 4 < 60) rain(-35f) else -25f })
+        assertTrue("very loud next to very loud", alerts(60) { -12f }.size > 50)
+        assertEquals("louder on purpose", emptySet<Int>(), alerts(600, changed = { if (it < 300) 1 else 2 }) { rain(if (it / 4 < 300) -38f else -30f) })
+        assertTrue("after the sound", alerts(400, playing = { it < 200 }) { if (it / 4 < 200) rain(-32f) else if (it / 4 > 300) -36f else -60f }.min() in 300..305)
+        assertEquals("a bang", emptySet<Int>(), alerts(300) { if (it == 800) -15f else rain(-32f) })
+        assertTrue("late decision of the filter", alerts(300, late = true) { i -> if (i / 4 in 200..220) cry(i, -22f, -32f) else rain(-32f) }.any { it in 200..204 })
+    }
+
+    @Test fun noiseRingsAgain() {
+        val book = AlarmBook(300_000)
+        book.set("a", AlarmReason.NOISE, true)
+        book.ringing(0)
+        assertEquals(70_000, book.age("a", AlarmReason.NOISE, 70_000))
+        book.silence(70_000)
+        assertEquals(0, book.age("a", AlarmReason.NOISE, 80_000))
+        assertTrue(book.ringing(369_000).isEmpty())
+        assertEquals(1, book.ringing(370_000).size)
+        assertEquals("gentle again", 1_000, book.age("a", AlarmReason.NOISE, 371_000))
     }
 
     @Test fun motion() {

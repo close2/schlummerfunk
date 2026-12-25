@@ -118,6 +118,11 @@ class MainActivity : ComponentActivity() {
         if (intent.component?.className == RESUME) resumeAsked = true
     }
 
+    override fun onResume() {
+        super.onResume()
+        client.send(Command.Opened)
+    }
+
     override fun onStop() {
         super.onStop()
         // Nobody is watching any more: spare camera, battery and data.
@@ -183,7 +188,10 @@ class MainActivity : ComponentActivity() {
                 dark = true
             }
         }
-        LaunchedEffect(state.running, state.ringing) { if (!state.running || state.ringing) dark = false }
+        LaunchedEffect(state.running, state.ringing) { 
+            // After a crash the baby phone stays dark until somebody touches it.
+            if (state.ringing || !state.running && state.loaded && state.role != Role.BABY) dark = false
+         }
         DisposableEffect(night, dark) {
             if (night || dark) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             window.attributes = window.attributes.apply { screenBrightness = if (dark) 0.01f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE }

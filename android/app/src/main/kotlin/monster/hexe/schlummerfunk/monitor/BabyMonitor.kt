@@ -29,6 +29,7 @@ import monster.hexe.schlummerfunk.protocol.Live
 import monster.hexe.schlummerfunk.protocol.MicMeter
 import monster.hexe.schlummerfunk.protocol.MotionDetector
 import monster.hexe.schlummerfunk.protocol.NoiseFilter
+import monster.hexe.schlummerfunk.protocol.NoiseAlert
 import monster.hexe.schlummerfunk.protocol.NoiseGate
 import monster.hexe.schlummerfunk.protocol.PortMapper
 import monster.hexe.schlummerfunk.protocol.Role
@@ -36,6 +37,7 @@ import monster.hexe.schlummerfunk.protocol.SILENCE_DB
 import monster.hexe.schlummerfunk.protocol.Signal
 import monster.hexe.schlummerfunk.protocol.Signaling
 import monster.hexe.schlummerfunk.protocol.SoundFile
+import monster.hexe.schlummerfunk.protocol.SoundFloor
 import monster.hexe.schlummerfunk.protocol.Want
 import monster.hexe.schlummerfunk.protocol.isWebLink
 import org.webrtc.AudioSource
@@ -93,7 +95,7 @@ class BabyMonitor(
     private val recognizer = SoundRecognizer(context)
     private var levels = 0
     private var lastAudible = 0L
-    private val volume = MediaVolume(context)
+    private val volume = MediaVolume(context, store)
     private val sound = SoundPlayer(context, scope, volume) {
         log.add(LogKind.SOUND_FAILED)
         sessions.values.forEach { it.session.send(Ctl(Ctl.EVENT, name = "soundFailed")) }
@@ -106,7 +108,8 @@ class BabyMonitor(
     private var ownMicrophone: OwnMicrophone? = null
     private var parentSeen = SystemClock.elapsedRealtime()
     private var alone = false
-    private val gate = NoiseGate()
+    private val noise = NoiseAlert()
+    private val floor = SoundFloor()
     private val filter = NoiseFilter()
     private val escalation = Escalation()
     private val ownBattery = BatteryWatch()
@@ -269,7 +272,7 @@ class BabyMonitor(
             beat++
             val status = mic.status()
             // After a failure it must have delivered something before it counts as repaired.
-            val ok = if (sessions.values.none { it.session.connected } && ownMicrophone == null || notifier.inCall) micWasOk else status == MicMeter.Status.OK && (micWasOk || mic.proven)
+            val ok = if (sessions.values.none { it.session.connected } && ownMicrophone == null || notifier.calling) micWasOk else status == MicMeter.Status.OK && (micWasOk || mic.proven)
             if (ok != micWasOk) {
                 micWasOk = ok
                 if (!ok) log.add(LogKind.MIC_FAILED, detail = status.name)
@@ -345,18 +348,19 @@ class BabyMonitor(
         if (alone != before) changed()
         val reason = when {
             !alone || calling -> null
-            gate.open && gate.alerted -> AlarmReason.NOISE
+            noise.active -> AlarmReason.NOISE
             !micWasOk -> AlarmReason.MICROPHONE
             else -> null
         }
         // The noise itself has lasted a while already, and the parent phone was missing long enough.
         escalation.update(now, reason != null, 0, reach.repeatMinutes * 60_000L)?.let { round -> tell(reason!!, round) }
-        if (ticks % 4 == 0 && ownBattery.update(power.percent, power.charging) && alone) tell(AlarmReason.BABY_BATTERY, 0)
+        // The baby probably sleeps, and a call is not silent.
+        if (ticks % 4 == 0 && ownBattery.update(power.percent, power.charging) && alone) tell(AlarmReason.BABY_BATTERY, 0, calls = false)
     }
 
-    private fun tell(reason: AlarmReason, round: Int) {
+    private fun tell(reason: AlarmReason, round: Int, calls: Boolean = true) {
         val text = context.getString(MonitorService.alarmText(reason))
-        notifier.send(settings.reach, "schlummerfunk: ${settings.babyName.ifEmpty { settings.deviceName }}: $text", round) { ok ->
+        notifier.send(settings.reach, "schlummerfunk: ${settings.babyName.ifEmpty { settings.deviceName }}: $text", round, calls = calls, quietly = true) { ok ->
             if (!ok) escalation.failed(SystemClock.elapsedRealtime())
         }
     }
@@ -375,12 +379,13 @@ class BabyMonitor(
             if (++levels % 2 == 0) recognizer.listen()
         }
         val verdict = recognizer.verdict()
+        val above = floor.onLevel(now, level, sound.on, sound.changedAt)
         if (ownMicrophone != null) {
             val threshold = NoiseGate.threshold(settings.sensitivity)
             val counts = if (settings.filterOthers) filter.counts(now, level >= threshold, verdict) else level >= threshold
-            gate.onLevel(now, if (counts) maxOf(level, threshold) else SILENCE_DB, threshold)
+            noise.onLevel(now, level, threshold, above, counts, late = settings.filterOthers)
         }
-        val message = Live(Live.LEVEL, db = level, snd = verdict?.kind?.id, oth = true.takeIf { verdict?.other == true })
+        val message = Live(Live.LEVEL, db = level, snd = verdict?.kind?.id, oth = true.takeIf { verdict?.other == true }, flr = above)
         sessions.values.forEach { it.session.send(message) }
     }
 
@@ -552,12 +557,13 @@ class BabyMonitor(
     private fun onTalking() {
         if (sessions.values.any { it.talking }) {
             loudest = SILENCE_DB
+            sound.ducked = true // first, because the volume also makes other apps louder
             volume.talk = true
         } else if (volume.talk) {
             volume.talk = false
+            sound.ducked = false
             Diag.log("a parent has spoken, loudest $loudest dB")
         }
-        sound.ducked = volume.talk
     }
 
     override fun onFile(session: Session, message: FileMessage) { of(session)?.files?.onMessage(message) }

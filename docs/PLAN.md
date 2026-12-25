@@ -40,6 +40,7 @@ notification chimes until somebody taps it. This needs the exception from batter
 If nobody silences the alarm on the parent phone for some minutes, it calls or writes to somebody else. The baby phone does the same if it gets loud, its
 microphone fails or its battery runs low while no parent phone is connected, also if none was ever paired. Attempts are at least some minutes apart, rare after the sixth,
 and call one person after the other. Ways: phone call on loudspeaker, SMS, Telegram bot, Matrix, ntfy, own signal-cli server.
+A call from the baby phone is set to the lowest call volume, so that the other person does not wake the child. A low battery is only written about.
 The parent phone cannot tell whether somebody has answered, so it goes on until the alarm is silenced or over.
 
 ## Silence on the baby phone
@@ -47,6 +48,14 @@ The parent phone cannot tell whether somebody has answered, so it goes on until 
 While it watches, the app switches on its own "do not disturb" profile, which lets only alarm clocks and media through. Android combines
 all profiles, and the strictest one counts, so exceptions in the user's own profile (favourites, repeated calls) do not ring either.
 Where Android has a page for it (Android 15 with later updates, Android 16), the user can edit this profile. Whatever may still ring is shown on both phones.
+
+After a crash the profile stays on and the screen dark until somebody opens the app. Silenced notifications do not light up the screen either (Android 15 or later).
+
+## Alerts while a soothing sound plays
+
+The baby phone measures how loud its own sound is at its microphone, from the quietest moments of the first 30 seconds. Alerts and calls need a noise
+that is 8 dB louder, and never more than -20 dBFS. Afterwards that limit can only fall, so long crying never becomes part of the sound.
+Playing the room on the parent phone is not affected. "Alerts only" rings as long as the noise lasts, and after a minute with the alarm tone.
 
 ## Other music apps
 
@@ -69,6 +78,7 @@ Mixed with louder traffic or barking, up to 8 % of the half seconds were.
 - A check before the night covers permissions, battery settings, update and restart settings, volume and "do not disturb".
 - Android does not let an app restart the microphone from the background. After a crash, an update or a reboot the baby phone
   shows "tap to resume", and the parent phone sounds the alarm.
+- A parent phone that restarts at night chimes even before it is unlocked. Android lets the app do nothing else until then.
 
 ## Order of work
 

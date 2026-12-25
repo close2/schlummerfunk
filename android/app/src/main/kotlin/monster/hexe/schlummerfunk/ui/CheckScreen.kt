@@ -95,6 +95,8 @@ fun checks(context: Context, state: UiState): List<Item> = buildList {
     add(Item(R.string.check_battery, R.string.bad_battery, power.isIgnoringBatteryOptimizations(context.packageName), R.string.check_battery_text,
         fix = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, app), serious = true))
     add(Item(R.string.check_saver, R.string.bad_saver, !power.isPowerSaveMode, fix = Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS)))
+    add(Item(R.string.check_storage, R.string.bad_storage, context.filesDir.usableSpace > 100_000_000, R.string.check_storage_text, serious = true,
+        fix = Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS)))
     if (state.role == Role.PARENT) {
         if (state.settings.playback != Playback.ALERTS) {
             val audio = context.getSystemService(AudioManager::class.java)
