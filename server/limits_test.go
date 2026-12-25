@@ -261,3 +261,23 @@ func TestOpenRelayOff(t *testing.T) {
 		t.Fatal("the relay is off")
 	}
 }
+
+// At home traffic costs nothing, only the upload is limited.
+func TestNoMonthlyAmount(t *testing.T) {
+	cfg := testConfig(t, map[string]string{"SF_RELAY_OPEN": "true", "SF_RELAY_PUBLIC_IP": "203.0.113.5", "SF_RELAY_MONTHLY_GB": "0", "SF_RELAY_MAX_MBIT": "150"})
+	if s := cfg.RelaySummary(); s != "for everybody, 150 Mbit/s, no limit a month, 5 GB a day for each address, 0 keys without limits" {
+		t.Fatal(s)
+	}
+	l, err := NewLimits(cfg, start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := start.Add(24 * time.Hour)
+	l.sent.Add(1000e9) // 93 Mbit/s for a day
+	l.tick(now)
+	l.want(t, levelFull)
+	now = now.Add(20 * time.Second)
+	l.sent.Add(140e6 / 8 * 20)
+	l.tick(now)
+	l.want(t, levelLow)
+}

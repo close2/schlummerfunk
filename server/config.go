@@ -139,8 +139,8 @@ func LoadConfig(getenv func(string) string) (*Config, error) {
 			fail("STUN_LISTEN", fmt.Errorf("must not be off, the relay needs it"))
 		}
 	}
-	if c.RelayOpen && c.RelayMonthlyBytes == 0 {
-		fail("RELAY_MONTHLY_GB", fmt.Errorf("a relay for everybody needs a limit"))
+	if c.RelayOpen && str("RELAY_MONTHLY_GB", "") == "" {
+		fail("RELAY_MONTHLY_GB", fmt.Errorf("a relay for everybody needs a limit, or 0 if traffic costs nothing"))
 	}
 	if c.RelayMonthlyBytes > 0 && c.StateFile == "" {
 		fail("STATE_FILE", fmt.Errorf("needed to remember what was used this month"))
@@ -149,6 +149,24 @@ func LoadConfig(getenv func(string) string) (*Config, error) {
 		fail("TLS_LISTEN", fmt.Errorf("needs SF_TLS_CERT and SF_TLS_KEY"))
 	}
 	return c, firstErr
+}
+
+// RelaySummary is for the operator, to see what is in effect.
+func (c *Config) RelaySummary() string {
+	if !c.RelayEnabled() {
+		return "off"
+	}
+	limit := func(n int64, unit string) string {
+		if n == 0 {
+			return "no limit " + unit
+		}
+		return fmt.Sprintf("%d GB %s", n/1e9, unit)
+	}
+	if !c.RelayOpen {
+		return fmt.Sprintf("only with a key (%d keys), no limits", len(c.RelayKeys))
+	}
+	return fmt.Sprintf("for everybody, %d Mbit/s, %s, %s, %d keys without limits", c.RelayMaxBits/1e6,
+		limit(c.RelayMonthlyBytes, "a month"), limit(c.RelayAddressBytes, "a day for each address"), len(c.RelayKeys))
 }
 
 func splitList(s string) []string {

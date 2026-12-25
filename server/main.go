@@ -71,6 +71,7 @@ func run(checkOnly bool) error {
 	}
 	if checkOnly {
 		fmt.Println("configuration ok, relay enabled:", cfg.RelayEnabled())
+		fmt.Println("relay:", cfg.RelaySummary())
 		return nil
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -101,7 +102,7 @@ func run(checkOnly bool) error {
 	if cfg.MetricsListen != "" {
 		defer serve(cfg.MetricsListen, metrics(hub, ice)).Close()
 	}
-	slog.Info("started", "version", version, "listen", cfg.Listen, "stun", cfg.StunListen, "relay", cfg.RelayEnabled(), "relay_open", cfg.RelayOpen)
+	slog.Info("started", "version", version, "listen", cfg.Listen, "stun", cfg.StunListen, "relay", cfg.RelayEnabled(), "relay_limits", cfg.RelaySummary())
 
 	select {
 	case err := <-errs:

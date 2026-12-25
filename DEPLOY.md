@@ -26,12 +26,12 @@ the phones could end up on different ones and never find each other. For a secon
 From the GitHub release (use `arm64` instead of `amd64` where needed):
 
 ```sh
-V=v0.1.4
+V=v0.1.12
 B=https://github.com/close2/schlummerfunk/releases/download/$V
 curl -fLO $B/schlummerfunk-server-linux-amd64 -fLO $B/SHA256SUMS
 sha256sum --ignore-missing -c SHA256SUMS
 install -m 755 schlummerfunk-server-linux-amd64 /usr/local/bin/schlummerfunk-server
-schlummerfunk-server -version      # prints v0.1.4
+schlummerfunk-server -version      # prints v0.1.12
 ```
 
 Or build it:
@@ -73,8 +73,9 @@ Replace the host name if you do not use the default `schlummerfunk.hexe.monster`
   **original source address**. NAT that rewrites the source (SNAT, masquerading, Docker's userland proxy) breaks it.
   Plain port forwarding (DNAT) is fine. When in doubt, use the host network.
 - **Relay behind NAT:** set `SF_RELAY_PUBLIC_IP` to the public IPv4 address. Nothing else is needed.
-- **Changing public IP:** the relay address is read at start. Restart the server when the address changes.
-  Signaling and STUN are not affected.
+- **Changing public IP,** as with most home connections: set `SF_RELAY_HOST` to a DNS name that always leads directly to this server (dynamic DNS,
+  not through a proxy like Cloudflare). Then `SF_RELAY_PUBLIC_IP` may be out of date. Without a name, phones get the address in `SF_RELAY_PUBLIC_IP`,
+  and it must be changed and the server restarted. Signaling and STUN are not affected.
 
 ### Reverse proxy
 
@@ -132,9 +133,9 @@ Relay, off unless at least one key is set or `SF_RELAY_OPEN=true`:
 | `SF_RELAY_PUBLIC_IP` | none | public IPv4 address, **required** for the relay |
 | `SF_RELAY_HOST` | the address in `SF_RELAY_PUBLIC_IP` | name or address that phones use for the relay. Only needed if you prefer a name; it must lead **directly** to this server, not to a proxy like Cloudflare |
 | `SF_RELAY_OPEN` | `false` | `true`: phones without a key may use the relay too, within the limits below. See [A relay for everybody](#a-relay-for-everybody) |
-| `SF_RELAY_MONTHLY_GB` | none | what the relay may send in a calendar month (UTC), in units of 1000³ bytes. **Required** with `SF_RELAY_OPEN` |
-| `SF_STATE_FILE` | none | where the amount used so far is stored, e.g. `/var/lib/schlummerfunk/relay.json`. **Required** with a monthly limit. Must survive restarts and updates; the directory must be writable |
-| `SF_RELAY_MAX_MBIT` | `100` | what the relay may send per second before pictures get smaller. Below what the line and the processor can do |
+| `SF_RELAY_MONTHLY_GB` | none | what the relay may send in a calendar month (UTC), in units of 1000³ bytes. `0`: no limit. **Must be set** with `SF_RELAY_OPEN` |
+| `SF_STATE_FILE` | none | where the amount used so far is stored, e.g. `/var/lib/schlummerfunk/relay.json`. **Required** with a monthly limit, not needed without one. Must survive restarts and updates; the directory must be writable |
+| `SF_RELAY_MAX_MBIT` | `100` | upload in Mbit/s that the relay may use. Above 80 % of it pictures get smaller. Set it well below the real upload of the line |
 | `SF_RELAY_DAILY_GB_PER_IP` | `5` | after this amount in a day, an internet connection (IPv4 address or IPv6 /64) without a key gets only sound. `0`: no limit |
 | `SF_TLS_LISTEN` | off | e.g. `:5349`, relay over TLS for networks that block everything unusual |
 | `SF_TLS_PUBLIC_PORT` | `5349` | port as seen from the internet |
@@ -167,6 +168,19 @@ SF_RELAY_MONTHLY_GB=10000                          # the traffic you want to pay
 SF_STATE_FILE=/var/lib/schlummerfunk/relay.json
 ```
 
+At home, where traffic costs nothing but the upload is shared with the household, limit the speed instead. For a line with 200 Mbit/s upload:
+
+```sh
+SF_RELAY_OPEN=true
+SF_RELAY_PUBLIC_IP=198.51.100.7
+SF_RELAY_HOST=relay.example.org                    # if the public address changes from time to time
+SF_RELAY_MAX_MBIT=100                              # half of the upload, the rest stays free
+SF_RELAY_MONTHLY_GB=0                              # no limit; no SF_STATE_FILE needed
+```
+
+100 Mbit/s are enough for about 75 large pictures at the same time, or for more listening phones than one server process can handle (about 800). The value is not a hard limit: sound has priority and
+may go beyond it, and so may phones with a key. The download needs the same speed as the upload. `schlummerfunk-server -check-config` prints the limits in effect.
+
 The app contains no key: whatever is in an app that everybody can download is public. The server assumes that anybody may pretend to be the app,
 and makes that neither useful nor expensive:
 
@@ -175,7 +189,7 @@ and makes that neither useful nor expensive:
 - **Sound goes first.** Each phone may send little more than sound needs, plus one picture. Sound and pictures are told apart by the size of the packets.
 - **When it is busy,** above 80 % of `SF_RELAY_MAX_MBIT`, pictures first get small and then stop. They return step by step after 5 minutes below 50 %.
   Sound goes on, but above 100 % no new phones are accepted.
-- **The monthly amount is spread over the days.** What is left is divided by the days left. A day that uses its share gets small pictures,
+- **The monthly amount,** if there is one, **is spread over the days.** What is left is divided by the days left. A day that uses its share gets small pictures,
   at twice the share only sound, and at five times the share the relay is off until the next day (UTC). So one bad day cannot use up the month.
 - **At 90 % of the month** there is only sound, **at 100 % the relay is off** until the next month. Nothing can go beyond that except phones with a key.
 
