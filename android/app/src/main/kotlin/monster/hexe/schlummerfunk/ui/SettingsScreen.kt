@@ -167,7 +167,7 @@ fun LogScreen(client: Client) {
             val bad = e.kind in setOf(LogKind.LOST, LogKind.MIC_FAILED, LogKind.WATCHDOG, LogKind.HOT, LogKind.NOTIFY_FAILED)
             val what = if (e.kind != LogKind.SOUND) stringResource(logText(e.kind)) else
                 soundText(e.detail.substringBefore(' ')) + if (e.detail.endsWith("filtered")) " " + stringResource(R.string.filtered) else ""
-            Text(what + (if (e.kind == LogKind.NOTIFIED || e.kind == LogKind.NOTIFY_FAILED) " · " + (if (e.detail == "CALL") stringResource(R.string.reach_call) else e.detail.lowercase().replaceFirstChar { it.uppercase() }) else "") + if (e.who.isEmpty()) "" else " · ${e.who}", color = if (bad) Bad else androidx.compose.ui.graphics.Color.Unspecified)
+            Text(what + (if (e.kind == LogKind.NOTIFIED || e.kind == LogKind.NOTIFY_FAILED) " · " + (if (e.detail == "CALL") stringResource(R.string.reach_call) else if (e.detail == "WHATSAPP") "WhatsApp" else e.detail.lowercase().replaceFirstChar { it.uppercase() }) else "") + if (e.who.isEmpty()) "" else " · ${e.who}", color = if (bad) Bad else androidx.compose.ui.graphics.Color.Unspecified)
             Small(format.format(Date(e.time)))
         }
     }

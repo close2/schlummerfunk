@@ -59,6 +59,7 @@ import monster.hexe.schlummerfunk.common.Reach
 import monster.hexe.schlummerfunk.common.Settings
 import monster.hexe.schlummerfunk.monitor.Notifier
 import monster.hexe.schlummerfunk.protocol.Telegram
+import monster.hexe.schlummerfunk.protocol.WhatsApp
 import monster.hexe.schlummerfunk.protocol.Blobs
 import kotlin.math.roundToInt
 import org.junit.After
@@ -155,8 +156,9 @@ class EndToEndTest {
         instrumentation.uiAutomation.takeScreenshot()?.let { b -> File(dir, "$name.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 90, it) } }
     }
 
-    private fun tap(text: Int) {
-        val label = context.getString(text)
+    private fun tap(text: Int) = tap(context.getString(text))
+
+    private fun tap(label: String) {
         // A card's title can have the same text as its button; the button comes last.
         repeat(8) { attempt ->
             var found = device.wait(Until.findObjects(By.text(label)), 5_000)?.lastOrNull()
@@ -709,6 +711,18 @@ class EndToEndTest {
         eventually("Matrix") { inbox.messages.size == 2 && baby.notifier.results[Channel.MATRIX] == true }
         assertTrue(inbox.paths[1], inbox.paths[1].startsWith("PUT /_matrix/client/v3/rooms/%21room%3Aexample.org/send/m.room.message/"))
 
+        WhatsApp.meta = inbox.base
+        baby.on { baby.notifier.send(Reach(whatsappMeta = true, whatsappTo = "+43 660 1234567", whatsappFrom = "12345", whatsappToken = "secret", whatsappTemplate = "baby:de"), "Hello", 0, Channel.WHATSAPP) }
+        eventually("WhatsApp through Meta") { inbox.messages.size == 3 && baby.notifier.results[Channel.WHATSAPP] == true }
+        assertEquals("POST /12345/messages", inbox.paths[2])
+        WhatsApp.callMeBot = inbox.base
+        inbox.answer = { if ("phone=%2B436601234567&text=Hello&apikey=42" in it) "Message queued." else "<b>APIKey is invalid.</b>" }
+        for ((key, ok) in listOf("41" to false, "42" to true)) {
+            baby.on { baby.notifier.send(Reach(whatsappTo = "+43 660 1234567", whatsappKey = key), "Hello", 0, Channel.WHATSAPP) }
+            eventually("CallMeBot with $key") { baby.notifier.results[Channel.WHATSAPP] == ok }
+        }
+        inbox.answer = { "" }
+
         val telephony = context.getSystemService(android.telephony.TelephonyManager::class.java)
         assumeTrue("no telephone", telephony.simState == android.telephony.TelephonyManager.SIM_STATE_READY)
         val reach = Reach(contacts = listOf(Contact("Oma", "+1 555 1234567", call = true, sms = true)))
@@ -898,6 +912,7 @@ class EndToEndTest {
             telegram.answer = { if ("getMe" in it) """{"ok":true,"result":{"id":1,"username":"our_baby_bot"}}""" else """{"ok":true,"result":[$updates]}""" }
             val token = "123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11"
             client.send(Command.Save(client.state.value.settings.run { copy(reach = reach.copy(telegramToken = token)) }))
+            tap("Telegram")
             tap(R.string.show_qr)
             screenshot("4e-telegram")
             updates = """{"update_id":1,"message":{"chat":{"id":7,"first_name":"Ann"},"text":"/start ${Telegram.code}"}}"""
@@ -906,6 +921,8 @@ class EndToEndTest {
             device.pressBack()
             repeat(2) { device.swipe(device.displayWidth / 2, device.displayHeight * 3 / 4, device.displayWidth / 2, device.displayHeight / 4, 40) }
             screenshot("4f-chats")
+            tap("WhatsApp")
+            screenshot("4g-whatsapp")
         }
         device.pressBack()
         tap(R.string.start)

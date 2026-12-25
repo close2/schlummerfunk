@@ -20,19 +20,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
 import monster.hexe.schlummerfunk.R
 import monster.hexe.schlummerfunk.common.Channel
 import monster.hexe.schlummerfunk.common.Command
@@ -40,9 +35,7 @@ import monster.hexe.schlummerfunk.common.Contact
 import monster.hexe.schlummerfunk.common.Reach
 import monster.hexe.schlummerfunk.common.UiState
 import monster.hexe.schlummerfunk.protocol.Role
-import monster.hexe.schlummerfunk.protocol.Telegram
 import monster.hexe.schlummerfunk.protocol.isPhoneNumber
-import monster.hexe.schlummerfunk.protocol.isWebLink
 
 /** What is missing before somebody can be called or written to. */
 fun reachChecks(context: Context, reach: Reach): List<Item> = buildList {
@@ -65,7 +58,6 @@ fun ReachScreen(state: UiState, client: Client, requestPermission: (String) -> U
     val context = LocalContext.current
     val reach = state.settings.reach
     val baby = state.role == Role.BABY
-    val scope = rememberCoroutineScope()
     fun save(new: Reach) = client.send(Command.Save(client.state.value.settings.copy(reach = new)))
     fun ask(call: Boolean, sms: Boolean) {
         if (call && context.checkSelfPermission(Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED) requestPermission(Manifest.permission.CALL_PHONE)
@@ -131,36 +123,9 @@ fun ReachScreen(state: UiState, client: Client, requestPermission: (String) -> U
         if (reach.calls) Small(stringResource(R.string.reach_call_text))
     }
 
-    TelegramSection(state, client, ::save)
-    MatrixSection(state, client, ::save)
-
-    Section("ntfy") {
-        Small(stringResource(R.string.ntfy_text))
-        var made by remember { mutableIntStateOf(0) }
-        key(made) { Field(stringResource(R.string.ntfy_url), reach.ntfyUrl, valid = ::isServiceUrl, error = stringResource(R.string.invalid)) { save(reach.copy(ntfyUrl = it)) } }
-        if (reach.ntfyUrl.isEmpty()) TextButton({
-            scope.launch {
-                val url = "https://ntfy.sh/schlummerfunk-" + Telegram.newCode()
-                save(reach.copy(ntfyUrl = url))
-                client.state.first { it.settings.reach.ntfyUrl == url }
-                made++
-            }
-        }) { Text(stringResource(R.string.ntfy_make)) } else LinkButtons(reach.ntfyUrl, R.string.ntfy_open, R.string.ntfy_qr)
-        if (reach.ntfyUrl.isNotEmpty()) Test(Channel.NTFY, R.string.reach_test, state, client)
-    }
-
-    Section("Signal") {
-        Small(stringResource(R.string.signal_text))
-        Field(stringResource(R.string.signal_url), reach.signalUrl, valid = ::isServiceUrl, error = stringResource(R.string.invalid)) { save(reach.copy(signalUrl = it)) }
-        if (reach.signalUrl.isNotEmpty()) {
-            Field(stringResource(R.string.signal_from), reach.signalFrom, valid = { it.isEmpty() || isPhoneNumber(it) }, error = stringResource(R.string.invalid)) { save(reach.copy(signalFrom = it)) }
-            if (reach.contacts.any { it.signal }) Test(Channel.SIGNAL, R.string.reach_test, state, client) else Small(stringResource(R.string.signal_people), Warn)
-        }
-    }
+    Messengers(state, client, ::save)
     Small(stringResource(R.string.reach_privacy))
 }
-
-private fun isServiceUrl(text: String) = text.isEmpty() || isWebLink(text)
 
 @Composable
 internal fun Test(channel: Channel, title: Int, state: UiState, client: Client) = Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {

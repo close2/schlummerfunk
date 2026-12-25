@@ -32,6 +32,7 @@ import monster.hexe.schlummerfunk.common.Reach
 import monster.hexe.schlummerfunk.protocol.Http
 import monster.hexe.schlummerfunk.protocol.Matrix
 import monster.hexe.schlummerfunk.protocol.Telegram
+import monster.hexe.schlummerfunk.protocol.WhatsApp
 import monster.hexe.schlummerfunk.protocol.isPhoneNumber
 
 /** Calls or writes to somebody who has no paired phone at hand. */
@@ -57,9 +58,10 @@ class Notifier(private val context: Context, private val scope: CoroutineScope, 
     fun send(reach: Reach, text: String, round: Int, only: Channel? = null, calls: Boolean = true, quietly: Boolean = false, done: (Boolean) -> Unit = {}) {
         val people = reach.contacts.filter { isPhoneNumber(it.number) }
         val jobs = buildList<Pair<Channel, suspend () -> Boolean>> {
-            if (reach.telegramToken.isNotEmpty() && reach.telegramChat.isNotEmpty()) add(Channel.TELEGRAM to suspend { telegram(reach, text) })
+            if (reach.telegram) add(Channel.TELEGRAM to suspend { telegram(reach, text) })
             if (reach.ntfyUrl.isNotEmpty()) add(Channel.NTFY to suspend { ntfy(reach, text) })
             if (reach.matrixRoom.isNotEmpty()) add(Channel.MATRIX to suspend { matrix(reach, text) })
+            if (reach.whatsapp) add(Channel.WHATSAPP to suspend { whatsapp(reach, text) })
             val signal = people.filter { it.signal }
             if (reach.signalUrl.isNotEmpty() && signal.isNotEmpty()) add(Channel.SIGNAL to suspend { signal(reach, signal.map { clean(it.number) }, text) })
             val sms = people.filter { it.sms }
@@ -162,6 +164,10 @@ class Notifier(private val context: Context, private val scope: CoroutineScope, 
     private suspend fun matrix(reach: Reach, text: String) = post(Matrix.sendUrl(reach.matrixUrl, reach.matrixRoom, java.util.UUID.randomUUID().toString()),
         Matrix.message(reach.matrixTo, text), Matrix.auth(reach.matrixToken), method = "PUT")
 
+    private suspend fun whatsapp(reach: Reach, text: String) =
+        if (reach.whatsappMeta) post(WhatsApp.metaUrl(reach.whatsappFrom), WhatsApp.metaMessage(reach.whatsappTo, reach.whatsappTemplate, text), Matrix.auth(reach.whatsappToken))
+        else post(WhatsApp.callMeBotUrl(reach.whatsappTo, reach.whatsappKey, text), null, method = "GET", accepted = WhatsApp::accepted)
+
     private suspend fun ntfy(reach: Reach, text: String) =
         post(reach.ntfyUrl, text, mapOf("Priority" to "5", "Tags" to "baby", "Title" to "schlummerfunk"), "text/plain; charset=utf-8")
 
@@ -169,12 +175,13 @@ class Notifier(private val context: Context, private val scope: CoroutineScope, 
     private suspend fun signal(reach: Reach, to: List<String>, text: String) = post(reach.signalUrl.trimEnd('/') + "/v2/send",
         JsonObject(mapOf("message" to JsonPrimitive(text), "number" to JsonPrimitive(clean(reach.signalFrom)), "recipients" to buildJsonArray { to.forEach { add(JsonPrimitive(it)) } })).toString())
 
-    private suspend fun post(url: String, body: String, headers: Map<String, String> = emptyMap(), type: String = "application/json", method: String = "POST"): Boolean {
+    private suspend fun post(url: String, body: String?, headers: Map<String, String> = emptyMap(), type: String = "application/json", method: String = "POST",
+                             accepted: (Int, String) -> Boolean = { _, _ -> true }): Boolean {
         repeat(3) { attempt ->
             if (attempt > 0) delay(attempt * 4000L)
-            val code = withContext(Dispatchers.IO) { Http.request(url, body, headers, type, method)?.first }
+            val (code, answer) = withContext(Dispatchers.IO) { Http.request(url, body, headers, type, method) } ?: (null to "")
             Diag.log("notify: answer $code") // never the address: it may contain a key
-            if (code in 200..299) return true
+            if (code != null && code in 200..299) return accepted(code, answer)
             if (code != null && code in 400..499 && code != 429) return false // wrong key or address, again will not help
         }
         return false

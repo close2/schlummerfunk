@@ -50,4 +50,16 @@ class ChatsTest {
         Matrix.logout(a.url, a.token)
         assertNull(Matrix.joined(a.url, a.token, a.room, ann))
     }
+
+    @Test fun whatsApp() {
+        assertTrue(WhatsApp.isNumber("+43 660 1234567")); assertFalse(WhatsApp.isNumber("0660 1234567"))
+        assertTrue(WhatsApp.isTemplate("baby_alert:en_US") && WhatsApp.isTemplate("baby")); assertFalse(WhatsApp.isTemplate("Baby alert"))
+        assertEquals("https://api.callmebot.com/whatsapp.php?phone=%2B436601234567&text=Mia%20%26%20Tom&apikey=12", WhatsApp.callMeBotUrl("+43 660 1234567", "12", "Mia & Tom"))
+        // Real answers of CallMeBot.
+        assertFalse(WhatsApp.accepted(203, "<p>Message to: +1<p>Text to send: Test<p><b>APIKey is invalid.</b>"))
+        assertFalse(WhatsApp.accepted(201, "ERROR: phone parameter is <b>missing</b>"))
+        assertTrue(WhatsApp.accepted(200, "Message queued."))
+        assertEquals("""{"messaging_product":"whatsapp","recipient_type":"individual","to":"436601234567","type":"template","template":{"name":"baby","language":{"code":"de"},""" +
+            """"components":[{"type":"body","parameters":[{"type":"text","text":"Mia is loud"}]}]}}""", WhatsApp.metaMessage("+43 660 1234567", "baby:de", "Mia\n  is loud"))
+    }
 }

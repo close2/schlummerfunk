@@ -16,7 +16,7 @@ val AppJson = Json { ignoreUnknownKeys = true; encodeDefaults = true; coerceInpu
 @Serializable
 enum class Playback { CONTINUOUS, NOISE, ALERTS }
 
-enum class Channel { CALL, SMS, TELEGRAM, NTFY, SIGNAL, MATRIX }
+enum class Channel { CALL, SMS, TELEGRAM, NTFY, SIGNAL, MATRIX, WHATSAPP }
 
 @Serializable
 data class Contact(val name: String, val number: String, val call: Boolean = true, val sms: Boolean = false, val signal: Boolean = false)
@@ -40,14 +40,26 @@ data class Reach(
     val matrixTo: String = "",
     /** The key was made for this app, so it can be destroyed. */
     val matrixLogin: Boolean = false,
+    val whatsappTo: String = "",
+    /** Through Meta's interface for companies instead of CallMeBot. */
+    val whatsappMeta: Boolean = false,
+    /** For CallMeBot. */
+    val whatsappKey: String = "",
+    // For Meta: id of the sending number, access token, and "name:language" of the template.
+    val whatsappFrom: String = "",
+    val whatsappToken: String = "",
+    val whatsappTemplate: String = "",
     /** Parent phone: the alarm rings that long before. Baby phone: that long without a parent phone. */
     val delayMinutes: Int = 3,
     val repeatMinutes: Int = 5,
 ) {
     val calls get() = contacts.any { it.call }
     val texts get() = contacts.any { it.sms }
-    val ready get() = on && (calls || texts || telegramToken.isNotEmpty() && telegramChat.isNotEmpty() || ntfyUrl.isNotEmpty() || matrixRoom.isNotEmpty() ||
-        signalUrl.isNotEmpty() && contacts.any { it.signal })
+    val telegram get() = telegramToken.isNotEmpty() && telegramChat.isNotEmpty()
+    val signal get() = signalUrl.isNotEmpty() && contacts.any { it.signal }
+    val whatsapp get() = whatsappTo.isNotEmpty() &&
+        if (whatsappMeta) whatsappFrom.isNotEmpty() && whatsappToken.isNotEmpty() && whatsappTemplate.isNotEmpty() else whatsappKey.isNotEmpty()
+    val ready get() = on && (calls || texts || telegram || ntfyUrl.isNotEmpty() || matrixRoom.isNotEmpty() || signal || whatsapp)
 }
 
 @Serializable
