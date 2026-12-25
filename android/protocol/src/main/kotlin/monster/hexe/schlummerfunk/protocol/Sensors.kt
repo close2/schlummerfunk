@@ -3,6 +3,7 @@ package monster.hexe.schlummerfunk.protocol
 import kotlin.math.abs
 import kotlin.math.log10
 import kotlin.math.max
+import kotlin.math.pow
 import kotlin.math.sqrt
 
 const val SILENCE_DB = -96f
@@ -80,7 +81,12 @@ class MicMeter(private val clock: () -> Long) {
 class NoiseGate {
     private var loudUntil = 0L
     private var firstLoud = 0L
-    private var hits = 0
+    private var lastLoud = -10_000L
+    private var weight = 0f
+    /** A loud report without a loud neighbour: perhaps only a click. */
+    private var alone = 0f
+    /** When there were loud reports lately, and what they weigh. */
+    private val recent = ArrayDeque<Pair<Long, Float>>()
     /** The current noise is more than a single bang. */
     var alerted = false
         private set
@@ -88,19 +94,34 @@ class NoiseGate {
     var open = false
         private set
 
-    /** Returns true once when noise has lasted long enough to be an alert. */
-    fun onLevel(now: Long, db: Float, thresholdDb: Float): Boolean {
+    /**
+     * Returns true once when noise has lasted long enough to be an alert. Loud reports have to follow each other: a clicking
+     * microphone or a ticking heater is no baby. But so many of them that the clicks are nearly a noise count as well.
+     * [baby]: this was recognised as a baby, so it cannot be a click.
+     * [patient]: the quieter the noise is, the longer it has to last.
+     */
+    fun onLevel(now: Long, db: Float, thresholdDb: Float, baby: Boolean = false, patient: Boolean = false): Boolean {
         if (db >= thresholdDb) {
             if (now > loudUntil) {
                 firstLoud = now
-                hits = 0
+                weight = 0f
+                alone = 0f
+                recent.clear()
                 alerted = false
             }
-            hits++
+            val w = if (patient) weight(db - thresholdDb) else 1f
+            recent.addLast(now to w)
+            if (baby || now - lastLoud <= NEIGHBOUR_MS) {
+                weight += w + alone
+                alone = 0f
+            } else alone = w
+            lastLoud = now
             loudUntil = now + HOLD_MS
         }
+        while (recent.isNotEmpty() && now - recent.first().first > DENSE_MS) recent.removeFirst()
         open = now <= loudUntil && loudUntil > 0
-        if (open && !alerted && hits >= ALERT_HITS && now - firstLoud >= ALERT_MS) {
+        val enough = weight >= ALERT_WEIGHT || recent.size >= DENSE_HITS && recent.sumOf { it.second.toDouble() } >= ALERT_WEIGHT
+        if (open && !alerted && enough && now - firstLoud >= ALERT_MS) {
             alerted = true
             return true
         }
@@ -112,7 +133,19 @@ class NoiseGate {
         const val HOLD_MS = 8_000L
         /** A single bang is no alert: several loud reports within this time are. */
         const val ALERT_MS = 1_000L
-        const val ALERT_HITS = 3
+        /** Three loud reports, a little less because of rounding. */
+        private const val ALERT_WEIGHT = 2.99f
+        /** Reports come every 250 ms, but not exactly. */
+        private const val NEIGHBOUR_MS = 400L
+        private const val DENSE_MS = 10_000L
+        private const val DENSE_HITS = 17
+
+        /** So much above the threshold a noise is loud enough not to wait. */
+        private const val LOUD_DB = 12f
+        /** A noise at the threshold needs that many times more reports: about 20 seconds of grizzling with pauses. */
+        private const val PATIENCE = 14.0
+
+        private fun weight(above: Float): Float = PATIENCE.pow((above / LOUD_DB).coerceIn(0f, 1f) - 1.0).toFloat()
 
         /** Sensitivity 0 (only screaming) to 100 (everything) as a level in dBFS. */
         fun threshold(sensitivity: Int): Float = -15f - sensitivity.coerceIn(0, 100) * 0.5f
@@ -175,16 +208,56 @@ class NoiseAlert {
 
     /**
      * [floor]: of [SoundFloor]. [counts]: the noise is louder than [threshold] and was not ignored.
-     * [late]: that decision may arrive after the noise. Returns true once per noise.
+     * [late]: that decision may arrive after the noise. [baby] and [patient]: see [NoiseGate.onLevel]. Returns true once per noise.
      */
-    fun onLevel(now: Long, db: Float, threshold: Float, floor: Float?, counts: Boolean, late: Boolean): Boolean {
+    fun onLevel(now: Long, db: Float, threshold: Float, floor: Float?, counts: Boolean, late: Boolean, baby: Boolean = false, patient: Boolean = false): Boolean {
         val limit = max(threshold, floor ?: SILENCE_DB)
         if (db >= limit) aboveAt = now
         val real = counts && (floor == null || now - aboveAt <= if (late) LATE_MS else 0L)
-        return gate.onLevel(now, if (real) max(db, limit) else SILENCE_DB, limit)
+        return gate.onLevel(now, if (real) max(db, limit) else SILENCE_DB, limit, baby, patient)
     }
 
     private companion object { const val LATE_MS = 2_500L }
+}
+
+/**
+ * The parents have put the baby to bed and hear by themselves that it still cries. Noise alerts wait until it was quiet for a
+ * while. This ends by itself, because nobody remembers to switch the alerts on again.
+ */
+class AlertPause {
+    private var since: Long? = null
+    private var quietSince = 0L
+
+    val on: Boolean get() = since != null
+
+    fun start(now: Long) {
+        since = now
+        quietSince = now
+    }
+
+    fun stop() {
+        since = null
+    }
+
+    /** Returns true when the pause has just ended by itself. */
+    fun update(now: Long, noisy: Boolean): Boolean {
+        val start = since ?: return false
+        if (noisy) quietSince = now
+        if (now - quietSince < QUIET_MS && now - start < LONGEST_MS) return false
+        since = null
+        return true
+    }
+
+    /** Milliseconds until it ends: if it stays quiet, and at the latest. */
+    fun left(now: Long): Pair<Long, Long>? = since?.let { start ->
+        val longest = (start + LONGEST_MS - now).coerceAtLeast(0)
+        minOf((quietSince + QUIET_MS - now).coerceAtLeast(0), longest) to longest
+    }
+
+    companion object {
+        const val QUIET_MS = 5 * 60_000L
+        const val LONGEST_MS = 45 * 60_000L
+    }
 }
 
 /** Compares small brightness images. The caller scales camera frames down to [WIDTH] x [HEIGHT]. */

@@ -142,7 +142,7 @@ private fun WhatsAppSetup(state: UiState, client: Client, save: (Reach) -> Unit)
 
 /** Like [Field], but longer and hidden. */
 @Composable
-private fun Secret(title: String, value: String, save: (String) -> Unit) {
+internal fun Secret(title: String, value: String, save: (String) -> Unit) {
     var typed by remember { mutableStateOf(value) }
     LaunchedEffect(typed) { delay(600); if (typed.trim() != value) save(typed.trim()) }
     OutlinedTextField(typed, { typed = it.take(1000) }, Modifier.fillMaxWidth(), label = { Text(title) }, singleLine = true, visualTransformation = PasswordVisualTransformation(),

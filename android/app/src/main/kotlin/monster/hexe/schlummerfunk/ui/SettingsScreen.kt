@@ -4,6 +4,8 @@ import android.content.Intent
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -15,9 +17,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import java.io.File
 import java.text.DateFormat
@@ -27,13 +31,17 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import monster.hexe.schlummerfunk.R
 import monster.hexe.schlummerfunk.common.Command
+import monster.hexe.schlummerfunk.common.Home
 import monster.hexe.schlummerfunk.common.LogEntry
 import monster.hexe.schlummerfunk.common.LogKind
 import monster.hexe.schlummerfunk.common.Playback
 import monster.hexe.schlummerfunk.common.Settings
 import monster.hexe.schlummerfunk.common.UiState
 import monster.hexe.schlummerfunk.monitor.Quiet
+import monster.hexe.schlummerfunk.protocol.Broker
+import monster.hexe.schlummerfunk.protocol.Mqtt
 import monster.hexe.schlummerfunk.protocol.Role
+import monster.hexe.schlummerfunk.protocol.Webhook
 import monster.hexe.schlummerfunk.protocol.isServerUrl
 
 /** Saves while typing, with a short pause, and only valid values. */
@@ -68,6 +76,7 @@ fun SettingsScreen(state: UiState, client: Client, reach: () -> Unit) {
     }
     Section {
         Toggle(stringResource(R.string.night_screen), s.nightScreen, stringResource(R.string.night_screen_text)) { save(s.copy(nightScreen = it)) }
+        if (state.role == Role.PARENT && s.nightScreen) Toggle(stringResource(R.string.brighten), s.brighten, stringResource(R.string.brighten_text)) { save(s.copy(brighten = it)) }
         if (state.role == Role.BABY) {
             Toggle(stringResource(R.string.quiet_phone), s.quietPhone, stringResource(R.string.quiet_phone_text)) {
                 save(s.copy(quietPhone = it))
@@ -100,6 +109,7 @@ fun SettingsScreen(state: UiState, client: Client, reach: () -> Unit) {
         Small(stringResource(if (state.role == Role.BABY) R.string.reach_baby else R.string.reach_parent))
         TextButton(reach) { Text(stringResource(R.string.reach_open)) }
     }
+    SmartHomeSection(state, client)
     Section(stringResource(R.string.network)) {
         Toggle(stringResource(R.string.force_wifi), s.forceWifi, stringResource(R.string.force_wifi_text)) { save(s.copy(forceWifi = it)) }
         if (state.role == Role.BABY) {
@@ -121,6 +131,33 @@ fun SettingsScreen(state: UiState, client: Client, reach: () -> Unit) {
         Small(stringResource(R.string.report_text))
         Small("schlummerfunk " + monster.hexe.schlummerfunk.BuildConfig.VERSION_NAME)
     }
+}
+
+@Composable
+private fun SmartHomeSection(state: UiState, client: Client) = Section(stringResource(R.string.home)) {
+    val home = state.settings.home
+    fun save(change: (Home) -> Home) = client.state.value.settings.let { client.send(Command.Save(it.copy(home = change(it.home)))) }
+    Toggle(stringResource(R.string.home_on), home.on, stringResource(R.string.home_text)) { on -> save { it.copy(on = on) } }
+    if (!home.on) return@Section
+    val invalid = stringResource(R.string.invalid)
+    Field(stringResource(R.string.home_broker), home.broker, stringResource(R.string.home_broker_text), { it.isEmpty() || Broker.parse(it) != null }, invalid) { t -> save { it.copy(broker = t) } }
+    if (home.broker.isNotEmpty()) {
+        Field(stringResource(R.string.home_user), home.user) { t -> save { it.copy(user = t) } }
+        Secret(stringResource(R.string.home_password), home.password) { t -> save { it.copy(password = t) } }
+        when (state.homeBroker) {
+            Mqtt.State.CONNECTED -> Small(stringResource(R.string.home_connected), Good)
+            Mqtt.State.REFUSED -> Small(stringResource(R.string.home_refused), Bad)
+            Mqtt.State.UNREACHABLE -> Small(stringResource(R.string.home_unreachable), Warn)
+            Mqtt.State.CONNECTING -> Small(stringResource(R.string.home_connecting))
+            null -> if (!state.running) Small(stringResource(R.string.home_later))
+        }
+    }
+    Field(stringResource(R.string.home_webhook), home.webhook, stringResource(R.string.home_webhook_text), { it.isEmpty() || Webhook.isUrl(it) }, invalid) { t -> save { it.copy(webhook = t) } }
+    if (home.webhook.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        TextButton({ client.send(Command.TestHome) }) { Text(stringResource(R.string.reach_test)) }
+        state.homeWebhook?.let { Small(stringResource(if (it) R.string.reach_sent else R.string.reach_failed), if (it) Good else Bad) }
+    }
+    if (state.role == Role.BABY) Sensitivity(state.settings, client)
 }
 
 /** After how long without connection the parents are told. */
@@ -154,6 +191,9 @@ fun logText(kind: LogKind): Int = when (kind) {
     LogKind.NOTIFIED -> R.string.log_notified
     LogKind.NOTIFY_FAILED -> R.string.log_notify_failed
     LogKind.SOUND_FAILED -> R.string.sound_failed
+    LogKind.PAUSED -> R.string.log_paused
+    LogKind.PAUSE_OVER -> R.string.log_pause_over
+    LogKind.LIGHT -> R.string.log_light
 }
 
 @Composable

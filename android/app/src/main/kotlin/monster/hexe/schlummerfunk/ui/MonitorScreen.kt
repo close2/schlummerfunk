@@ -9,6 +9,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -48,6 +49,7 @@ import kotlinx.coroutines.delay
 import monster.hexe.schlummerfunk.R
 import monster.hexe.schlummerfunk.common.BabyState
 import monster.hexe.schlummerfunk.common.Command
+import monster.hexe.schlummerfunk.common.Playback
 import monster.hexe.schlummerfunk.common.Route
 import monster.hexe.schlummerfunk.common.Settings
 import monster.hexe.schlummerfunk.common.UiState
@@ -87,7 +89,7 @@ fun ServerLine(state: UiState) {
 
 @Composable
 fun BabyPhoneView(state: UiState) = Panel {
-    val good = state.micOk && (state.listeners.isNotEmpty() || state.alone)
+    val good = state.micOk && (state.listeners.any { !it.viewer } || state.alone)
     Orb(if (!state.micOk) Bad else if (good) Good else Warn, state.micLevel, false) {
         Symbol(if (state.micOk) R.drawable.ic_mic else R.drawable.ic_warning, if (!state.micOk) Bad else if (good) Good else Warn, 36.dp)
         Text(stringResource(when {
@@ -100,7 +102,7 @@ fun BabyPhoneView(state: UiState) = Panel {
     state.listeners.forEach { l ->
         val extra = listOfNotNull(routeText(l.route), stringResource(R.string.watching).takeIf { l.watching }, stringResource(R.string.speaks).takeIf { l.talking })
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Symbol(R.drawable.ic_headphones, Good)
+            Symbol(if (l.viewer) R.drawable.ic_video else R.drawable.ic_headphones, if (l.viewer) MaterialTheme.colorScheme.onSurfaceVariant else Good)
             Column { Text(l.name); Small(extra.joinToString(" · ")) }
         }
     }
@@ -158,7 +160,11 @@ private fun BabyCard(baby: BabyState, settings: Settings, want: Want, client: Cl
     val limit = baby.videoLimit.takeIf { want.video && connected && baby.videoAllowed }
     if (want.video && connected && baby.videoAllowed && limit != 0) {
         val ratio = if (baby.videoWidth > 0 && baby.videoHeight > 0) baby.videoWidth.toFloat() / baby.videoHeight else 16f / 9
-        VideoView(client, baby.id, Modifier.fillMaxWidth().aspectRatio(ratio))
+        // An old picture must not look like a quiet child.
+        if (baby.pictureAge == 0) VideoView(client, baby.id, Modifier.fillMaxWidth().aspectRatio(ratio))
+        else Box(Modifier.fillMaxWidth().aspectRatio(ratio).clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surfaceVariant).padding(24.dp), Alignment.Center) {
+            Notice(R.drawable.ic_warning, stringResource(R.string.video_frozen, baby.pictureAge), Warn)
+        }
         LevelBar(baby.level, baby.noisy, threshold)
     } else Orb(color, baby.level, baby.noisy, threshold, size) {
         if (connected) Quiet(baby) else {
@@ -176,6 +182,12 @@ private fun BabyCard(baby: BabyState, settings: Settings, want: Want, client: Cl
     if (connected && baby.loud) Notice(R.drawable.ic_warning, if (baby.gaps.isEmpty()) stringResource(R.string.baby_loud) else stringResource(R.string.baby_gaps, gapsText(LocalContext.current, baby.gaps)), Warn)
     if (connected && baby.alarmAt > System.currentTimeMillis()) Notice(R.drawable.ic_history, stringResource(R.string.baby_clock, clock(baby.alarmAt)), Warn)
     if (!baby.micOk) Notice(R.drawable.ic_warning, stringResource(R.string.alarm_microphone), Bad)
+    if (baby.pausedLatest > 0) Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) { Notice(R.drawable.ic_history, stringResource(R.string.paused, clock(baby.pausedLatest)), Warn) }
+        TextButton({ client.send(Command.Pause(baby.id, false)) }) { Text(stringResource(R.string.pause_end)) }
+    } else if (connected && (settings.noiseAlert || settings.playback == Playback.ALERTS)) TextButton({ client.send(Command.Pause(baby.id, true)) }, Modifier.fillMaxWidth()) {
+        Text(stringResource(R.string.pause))
+    }
     TalkButton(baby, connected, client, requestMic, Modifier.fillMaxWidth())
     Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
         if (baby.videoAllowed) {
@@ -188,6 +200,7 @@ private fun BabyCard(baby: BabyState, settings: Settings, want: Want, client: Cl
     if (more) {
         if (baby.sounds.isNotEmpty()) Group(R.string.heard) { HeardList(baby) }
         Group(R.string.sounds) { Sounds(baby, connected, client) }
+        if (baby.light != null) Group(R.string.light) { NightLight(baby, connected, client) }
         Group(R.string.playback) { Sensitivity(settings, client) }
         Group(R.string.set_alarms) { AlarmTimes(settings, client) }
         Group(R.string.video) {
@@ -278,6 +291,7 @@ fun Sensitivity(settings: Settings, client: Client) {
     val sensitivity = stringResource(R.string.sensitivity)
     Slide({ "$sensitivity: $it" }, settings.sensitivity, 0..100, 5) { client.send(Command.Save(settings.copy(sensitivity = it))) }
     Toggle(stringResource(R.string.filter), settings.filterOthers, stringResource(R.string.filter_text)) { client.send(Command.Save(settings.copy(filterOthers = it))) }
+    Toggle(stringResource(R.string.quiet_later), settings.quietLater, stringResource(R.string.quiet_later_text)) { client.send(Command.Save(settings.copy(quietLater = it))) }
 }
 
 @Composable
@@ -306,6 +320,19 @@ private fun TalkButton(baby: BabyState, enabled: Boolean, client: Client, reques
 }
 
 @Composable
+private fun NightLight(baby: BabyState, enabled: Boolean, client: Client) {
+    var percent by rememberSaveable { mutableIntStateOf(30) }
+    var minutes by rememberSaveable { mutableIntStateOf(30) }
+    val on = (baby.light ?: 0) > 0
+    fun set() = client.send(Command.Light(baby.id, percent, minutes))
+    Toggle(stringResource(R.string.light_on), on, stringResource(R.string.light_text), enabled) { if (it) set() else client.send(Command.Light(baby.id, 0, 0)) }
+    val label = stringResource(R.string.light_brightness)
+    Slide({ "$label $it %" }, percent, 5..100, 5) { percent = it; if (on) set() }
+    Minutes(minutes) { minutes = it; if (on) set() }
+    if (on && baby.lightHidden) Small(stringResource(R.string.light_hidden), Warn)
+}
+
+@Composable
 private fun Sounds(baby: BabyState, enabled: Boolean, client: Client) {
     val context = LocalContext.current
     var name by rememberSaveable { mutableStateOf("white") }
@@ -328,7 +355,7 @@ private fun Sounds(baby: BabyState, enabled: Boolean, client: Client) {
         supportingText = { Text(stringResource(R.string.sound_link_text)) }, singleLine = true, isError = link.isNotEmpty() && findWebLink(link) == null)
     val label = stringResource(R.string.sound_volume)
     Slide({ "$label $it %" }, volume, 5..100, 5) { volume = it; if (baby.soundOn && name != "link") play() }
-    Choice(listOf(15, 30, 60, 0).map { it to if (it == 0) stringResource(R.string.sound_endless) else stringResource(R.string.sound_minutes, it) }, minutes) {
+    Minutes(minutes) {
         minutes = it
         if (baby.soundOn && name != "link") play()
     }

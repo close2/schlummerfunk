@@ -232,6 +232,47 @@ class LogicTest {
         feed(30_000, 60_000, -60f); feed(60_000, 62_000, -20f); assertEquals(2, alerts)
     }
 
+    /** Runs a gate in steps of 250 ms. Returns after how many seconds it alerts, or null. */
+    private fun alertAfter(seconds: Int, patient: Boolean = false, baby: Boolean = false, level: (Int) -> Float): Float? {
+        val gate = NoiseGate()
+        return (0 until seconds * 4).firstOrNull { gate.onLevel(100_000L + it * 250, level(it), -40f, baby, patient) }?.let { it / 4f }
+    }
+
+    @Test fun clicksAreNoBaby() {
+        for (every in listOf(3, 4, 5, 8, 12, 28)) assertNull("click every $every reports", alertAfter(1800) { if (it % every == 0) -10f else -70f })
+        assertNull("a click on the border of two reports, now and then", alertAfter(1800) { if (it % 40 < 2) -10f else -70f })
+        assertEquals("crying", 1f, alertAfter(60) { if (it % 6 < 5) -10f else -70f })
+        assertTrue("short whimpers", alertAfter(60) { if (it % 12 < 2) -35f else -70f }!! <= 4f)
+        assertTrue("so many clicks that they are a noise", alertAfter(60) { if (it % 2 == 0) -10f else -70f }!! <= 9f)
+        assertTrue("recognised as a baby", alertAfter(60, baby = true) { if (it % 6 == 0) -10f else -70f }!! <= 3f)
+        assertNull("a bang", alertAfter(60) { if (it == 20) -5f else -70f })
+    }
+
+    @Test fun louderRingsSooner() {
+        fun grizzle(db: Float) = alertAfter(120, patient = true) { if (it % 4 < 2) db else -70f }!!
+        assertTrue("${grizzle(-20f)}", grizzle(-20f) <= 1.5f)
+        assertTrue("${grizzle(-34f)}", grizzle(-34f) in 3f..8f)
+        assertTrue("${grizzle(-40f)}", grizzle(-40f) in 15f..25f)
+        assertTrue("quiet, but without a pause", alertAfter(60, patient = true) { -40f }!! in 8f..13f)
+        assertTrue("without the option as before", alertAfter(60) { -40f }!! <= 1f)
+        assertEquals("the scream at the end counts at once", 6f, alertAfter(60, patient = true) { if (it < 20) -40f else -10f }!!, 1f)
+    }
+
+    @Test fun alertsWaitUntilTheBabySleeps() {
+        val min = 60_000L
+        val pause = AlertPause()
+        assertFalse(pause.on); assertFalse(pause.update(0, true)); assertNull(pause.left(0))
+        pause.start(0)
+        assertEquals(5 * min to 45 * min, pause.left(0))
+        assertFalse(pause.update(4 * min, true)); assertFalse(pause.update(8 * min, false)); assertTrue(pause.on)
+        assertEquals(1 * min to 37 * min, pause.left(8 * min))
+        assertTrue(pause.update(9 * min, false)); assertFalse(pause.on); assertFalse(pause.update(9 * min + 1, false))
+        pause.start(0)
+        for (t in 0 until 45) assertFalse(pause.update(t * min, true))
+        assertTrue("not for the whole night, however much it cries", pause.update(45 * min, true))
+        pause.start(0); pause.stop(); assertFalse(pause.update(50 * min, false))
+    }
+
     @Test fun soothingSoundIsNotTheBaby() {
         val limit = NoiseGate.threshold(50)
         val random = Random(3)

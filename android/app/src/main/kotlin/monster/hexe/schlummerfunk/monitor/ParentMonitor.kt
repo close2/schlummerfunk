@@ -24,6 +24,7 @@ import monster.hexe.schlummerfunk.common.UiState
 import monster.hexe.schlummerfunk.connection.Rtc
 import monster.hexe.schlummerfunk.connection.Session
 import monster.hexe.schlummerfunk.protocol.AlarmBook
+import monster.hexe.schlummerfunk.protocol.AlertPause
 import monster.hexe.schlummerfunk.protocol.AlarmReason
 import monster.hexe.schlummerfunk.protocol.BatteryWatch
 import monster.hexe.schlummerfunk.protocol.Blobs
@@ -239,6 +240,13 @@ class ParentMonitor(
         baby.session?.send(Ctl(Ctl.SOUND, on = on, name = name, volume = volume, minutes = minutes, file = file.ifEmpty { null }, link = link.ifEmpty { null }))
     }
 
+    fun light(id: String, percent: Int, minutes: Int) { babies[id]?.session?.send(Ctl(Ctl.LIGHT, volume = percent, minutes = minutes)) }
+
+    fun pause(id: String, on: Boolean) {
+        babies[id]?.pauseAlerts(on)
+        changed()
+    }
+
     fun sendFile(id: String, uri: Uri, name: String) { babies[id]?.sendFile(uri, name) }
     fun deleteFile(id: String, file: String) { babies[id]?.session?.send(Ctl(Ctl.DELETE, file = file)) }
 
@@ -327,6 +335,7 @@ class ParentMonitor(
         const val SAME_NOISE_MS = 120_000L
         const val INSIST_MS = 60_000L
         const val LONG_GAP_MS = 5 * 60_000L
+        const val STALE_MS = 5_000L
     }
 
     private inner class Baby(val id: String) : ParentLink.Actions, Session.Listener {
@@ -424,6 +433,39 @@ class ParentMonitor(
         private var voiceLevel = -96f
         private var loudest = -96f
         private var talkTrack: AudioTrack? = null
+        private val pause = AlertPause()
+        private var movedAt = 0L
+        private var hasLight = false
+        /** When the last picture has arrived, and since when there should be some. */
+        @Volatile private var frameAt = 0L
+        private var pictureSince = 0L
+        private var pictureAskedAt = 0L
+
+        fun pauseAlerts(on: Boolean) {
+            if (on == pause.on) return
+            if (on) {
+                pause.start(SystemClock.elapsedRealtime())
+                expiry.remove(id to AlarmReason.NOISE)
+                alarms.set(id, AlarmReason.NOISE, false)
+                log.add(LogKind.PAUSED, name)
+            } else {
+                pause.stop()
+                log.add(LogKind.PAUSE_OVER, name)
+            }
+        }
+
+        /** A picture that stands still looks like a baby that sleeps well. */
+        private fun checkPicture(now: Long) {
+            if (pair?.want?.video != true || latest.video != true || latest.lim == 0 || health != LinkHealth.OK) pictureSince = now
+            val age = now - max(frameAt, pictureSince)
+            pictureAge = if (age > STALE_MS) (age / 1000).toInt() else 0
+            if (age > 2 * STALE_MS && now - pictureAskedAt > 30_000) {
+                pictureAskedAt = now
+                Diag.log("no picture for $age ms")
+                sendWant()
+            }
+        }
+        private var pictureAge = 0
         private var audio: AudioTrack? = null
         private var video: VideoTrack? = null
         private var surface: Surface? = null
@@ -436,6 +478,7 @@ class ParentMonitor(
 
         private val sink = VideoSink { frame ->
             renderer?.onFrame(frame)
+            frameAt = SystemClock.elapsedRealtime()
             if (frame.rotatedWidth != videoWidth || frame.rotatedHeight != videoHeight) {
                 videoWidth = frame.rotatedWidth
                 videoHeight = frame.rotatedHeight
@@ -514,6 +557,8 @@ class ParentMonitor(
             alarms.set(id, AlarmReason.STOPPED, stopped)
             alarms.set(id, AlarmReason.CONNECTION, lost && (everConnected || resumed))
             alarms.set(id, AlarmReason.NOT_CONNECTED, lost && !everConnected && !resumed)
+            checkPicture(now)
+            if (pause.update(now, noise.active)) log.add(LogKind.PAUSE_OVER, name)
             if (talkTrack != null) voiceLevel = voice.takeLevel().also { loudest = maxOf(loudest, it) }
             if (health != LinkHealth.OK && level > -96f) { level = -96f; applyVolume() }
         }
@@ -557,11 +602,12 @@ class ParentMonitor(
                     if (verdict != null && now - loudAt < 1500) heard(verdict.kind, settings.filterOthers && verdict.other && !(loud && counts))
                     if (counts) lastNoise = System.currentTimeMillis()
                     gate.onLevel(now, if (counts) maxOf(level, threshold) else -96f, threshold)
-                    if (noise.onLevel(now, level, threshold, message.flr, counts, late = settings.filterOthers)) log.add(LogKind.NOISE, name)
+                    if (noise.onLevel(now, level, threshold, message.flr, counts, late = settings.filterOthers,
+                            baby = verdict?.kind?.human == true, patient = settings.quietLater)) log.add(LogKind.NOISE, name)
                     if (noise.active) {
                         if (counts) awake()
                         // Again and again, so that it rings as long as the baby cries.
-                        if (settings.noiseAlert || settings.playback == Playback.ALERTS) raise(id, AlarmReason.NOISE, 30_000)
+                        if (!pause.on && (settings.noiseAlert || settings.playback == Playback.ALERTS)) raise(id, AlarmReason.NOISE, 30_000)
                     }
                     if (open != gate.open) applyVolume()
                     changed()
@@ -620,6 +666,7 @@ class ParentMonitor(
                     loud = message.loud == true
                     gaps = message.gaps.orEmpty().filter { it in Ctl.GAPS }.distinct()
                     alarmAt = message.alarmAt ?: 0
+                    hasLight = message.light == true
                     stored = message.files?.filter { Blobs.isId(it.id) }
                     message.relayKey?.let(::useRelayKey)
                     useProfile(message)
@@ -627,6 +674,7 @@ class ParentMonitor(
                 Ctl.EVENT -> when (message.name) {
                     "motion" -> {
                         log.add(LogKind.MOTION, name)
+                        movedAt = System.currentTimeMillis()
                         raise(id, AlarmReason.MOTION, 30_000)
                     }
                     "soundFailed" -> { soundFailed = true; log.add(LogKind.SOUND_FAILED, name) }
@@ -755,10 +803,14 @@ class ParentMonitor(
 
         fun state(): BabyState {
             val now = SystemClock.elapsedRealtime()
+            // In whole seconds, so that the state does not change all the time.
+            fun clock(left: Long?) = if (left == null) 0 else (System.currentTimeMillis() + left) / 1000 * 1000
+            val left = pause.left(now)
             return BabyState(id, name, health, if (watchedUntil > 0) ((now - watchedUntil) / 1000).toInt() else 0, route,
                 if (talkTrack != null) voiceLevel else level, talkTrack == null && gate.open, quietSince, lastNoise, sounds.toList(),
                 latest.bat, latest.chg, micOk, stopped, outdated, videoAllowed, latest.video == true, videoWidth, videoHeight, latest.lim,
-                latest.sound == true, hasFile, stored, soundFailed, sending, pair?.symbol.orEmpty(), pair?.photo.orEmpty(), loud, gaps, alarmAt, talkTrack != null)
+                latest.sound == true, hasFile, stored, soundFailed, sending, pair?.symbol.orEmpty(), pair?.photo.orEmpty(), loud, gaps, alarmAt, talkTrack != null, pictureAge,
+                clock(left?.first), clock(left?.second), (latest.lit ?: 0).takeIf { hasLight }, latest.vis == false, noise.active, movedAt)
         }
     }
 }

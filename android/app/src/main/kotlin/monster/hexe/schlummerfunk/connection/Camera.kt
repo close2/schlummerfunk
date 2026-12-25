@@ -13,6 +13,7 @@ import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
 import android.util.Range
+import android.util.Size
 import android.view.OrientationEventListener
 import android.view.Surface
 import java.util.concurrent.Executor
@@ -88,6 +89,9 @@ class Camera(context: Context, egl: EglBase.Context, private val source: VideoSo
         onFailed()
     }
 
+    /** Sensors are 4:3. A wider picture only loses its upper and lower edge, where the child's head or feet may be. */
+    private fun distance(s: Size) = abs(s.width - WIDTH) + abs(s.height - HEIGHT) + if (abs(s.width * 3 - s.height * 4) > s.height / 10) 1000 else 0
+
     @SuppressLint("MissingPermission")
     private fun start(cfg: CameraConfig) {
         stop()
@@ -101,7 +105,7 @@ class Camera(context: Context, egl: EglBase.Context, private val source: VideoSo
             sensorOrientation = info[CameraCharacteristics.SENSOR_ORIENTATION] ?: 0
             facingFront = info[CameraCharacteristics.LENS_FACING] == CameraCharacteristics.LENS_FACING_FRONT
             val size = info[CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP]?.getOutputSizes(SurfaceTexture::class.java)
-                ?.minByOrNull { abs(it.width - 1280) + abs(it.height - 720) } ?: return failed("no size")
+                ?.minByOrNull(::distance) ?: return failed("no size")
             manager.openCamera(id, executor, object : CameraDevice.StateCallback() {
                 override fun onOpened(camera: CameraDevice) {
                     if (run != generation) return camera.close()
@@ -183,5 +187,10 @@ class Camera(context: Context, egl: EglBase.Context, private val source: VideoSo
         val upright = VideoFrame(buffer.applyTransformMatrix(m, buffer.width, buffer.height), rotation, frame.timestampNs)
         source.capturerObserver.onFrameCaptured(upright)
         upright.release()
+    }
+
+    companion object {
+        const val WIDTH = 1024
+        const val HEIGHT = 768
     }
 }

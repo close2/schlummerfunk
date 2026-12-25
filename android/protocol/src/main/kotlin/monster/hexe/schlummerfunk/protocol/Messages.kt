@@ -74,6 +74,9 @@ data class Live(
     val flr: Float? = null,
     /** Of a heartbeat: the relay limits the picture to this many kbit/s. 0: it carries only sound at the moment. */
     val lim: Int? = null,
+    /** Of a heartbeat: brightness of the night light in percent, and whether the screen can show it. */
+    val lit: Int? = null,
+    val vis: Boolean? = null,
 ) {
     companion object {
         const val HEARTBEAT = "hb"
@@ -107,6 +110,8 @@ data class Ctl(
     val gaps: List<String>? = null,
     /** When an alarm clock on the baby phone rings, in Unix milliseconds. */
     val alarmAt: Long? = null,
+    /** The screen of the baby phone can be a night light. */
+    val light: Boolean? = null,
 ) {
     companion object {
         const val GAP_CALLS = "calls"
@@ -121,6 +126,8 @@ data class Ctl(
         const val WANT = "want"
         const val TALK = "talk"
         const val SOUND = "sound"
+        /** Night light with the brightness [volume] in percent for so many [minutes]. */
+        const val LIGHT = "light"
         const val CAPS = "caps"
         const val EVENT = "event"
         /** Send me the photo [file]. */

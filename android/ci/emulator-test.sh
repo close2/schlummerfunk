@@ -33,7 +33,20 @@ fi
 for _ in $(seq 60); do adb shell am get-current-user 2>/dev/null | grep -q '^0' && break; sleep 2; done
 adb logcat -c
 timeout 1500 adb shell am instrument -w "${arguments[@]}" "$app.test/androidx.test.runner.AndroidJUnitRunner" | tee "$out/result.txt"
+good=0
+grep -q '^OK (' "$out/result.txt" || good=1
+# A browser on this computer watches the emulator.
+if [[ -n ${SF_SERVER_BINARY:-} ]]; then
+  CHROMIUM=${CHROMIUM:-google-chrome} timeout 420 node --experimental-websocket ../server/testdata/watch.mjs http://127.0.0.1:8080 "$out" > "$out/browser.txt" 2>&1 &
+  browser=$!
+  for _ in $(seq 60); do [[ -s $out/code.txt ]] && break; sleep 1; done
+  timeout 400 adb shell am instrument -w "${arguments[@]}" -e watch "'$(cat "$out/code.txt")'" -e class monster.hexe.schlummerfunk.EndToEndTest#browserWatches \
+    "$app.test/androidx.test.runner.AndroidJUnitRunner" | tee "$out/result-browser.txt"
+  grep -q '^OK (' "$out/result-browser.txt" || good=1
+  wait $browser || good=1
+  cat "$out/browser.txt"
+fi
 adb logcat -d > "$out/logcat.txt"
 adb pull "/sdcard/Android/data/$app/files/screenshots" "$out/" || true
 adb exec-out run-as "$app" cat files/report/report.txt > "$out/report.txt" || true
-grep -q '^OK (' "$out/result.txt"
+exit $good

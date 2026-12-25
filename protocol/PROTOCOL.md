@@ -63,7 +63,7 @@ All are pre-negotiated. Messages are JSON with a kind `k`.
 
 | `k` | Direction | Content |
 |---|---|---|
-| `hb` | both, every 2 s | `n` counter, `bat` percent, `chg` charging, `hot`, `mic` (`ok`, `silent`, `dead`), `video`, `sound`, `lim` (optional: a busy relay limits the picture to this many kbit/s, 0: only sound) |
+| `hb` | both, every 2 s | `n` counter, `bat` percent, `chg` charging, `hot`, `mic` (`ok`, `silent`, `dead`), `video`, `sound`, `lim` (optional: a busy relay limits the picture to this many kbit/s, 0: only sound), `lit` (night light in percent), `vis` (the app is on the screen, so that the light can be seen) |
 | `lvl` | baby → parent, 4/s | `db`: loudest 20 ms since the last message, dBFS; `snd`: recognised kind of sound (`cry`, `dog`, … `unknown`), missing while undecided; `oth`: true if it is certainly not the baby; `flr`: only while a soothing sound plays, dBFS: anything quieter may be that sound and is no reason for an alert |
 
 **`ctl`** (id 1, reliable, ordered)
@@ -73,9 +73,10 @@ All are pre-negotiated. Messages are JSON with a kind `k`.
 | `want` | parent → baby | complete wish: `video`, `motion`, `motionLevel`, `torch`, `boost`, `camera` (`back`, `front`) |
 | `talk` | parent → baby | `on` |
 | `sound` | parent → baby | `on`, `name` (`white`, `pink`, `brown`; `file`: the one with the id `file`, or else the one chosen on the baby phone; `app`: the music app that played last; `link`: opens the https address `link`; `next`: next song of the app), `volume` 0–100 percent of the phone's volume, `minutes` (0 = endless) |
+| `light` | parent → baby | night light with the screen: `volume` 0–100 percent of brightness (0 = off), `minutes` (0 = endless). Only if `caps` had `light` |
 | `get` | parent → baby | asks for the photo with the id `file` |
 | `delete` | parent → baby | removes the stored sound `file` |
-| `caps` | baby → parent | `videoAllowed`, `hasFile`, `name` and `symbol` (an emoji) of the baby, `photo` (id), `files` (stored sounds: `id`, `name`; missing if none can be stored), `loud` (other apps can make a sound), `gaps` (what "do not disturb" lets through: `calls`, `contacts`, `favourites`, `repeated`, `messages`, `reminders`, `other`), `alarmAt` (next alarm clock of the phone, Unix ms), `relayKey` (only one that the server accepts; the parent phone uses it if it has no working one) |
+| `caps` | baby → parent | `videoAllowed`, `hasFile`, `name` and `symbol` (an emoji) of the baby, `photo` (id), `files` (stored sounds: `id`, `name`; missing if none can be stored), `loud` (other apps can make a sound), `gaps` (what "do not disturb" lets through: `calls`, `contacts`, `favourites`, `repeated`, `messages`, `reminders`, `other`), `alarmAt` (next alarm clock of the phone, Unix ms), `light` (there is a night light), `relayKey` (only one that the server accepts; the parent phone uses it if it has no working one) |
 | `event` | baby → parent | `name` (`motion`, `videoOff`, `soundFailed`) |
 
 **`file`** (id 2, reliable, ordered). A file is announced by the text `{"k":"file","id":…,"kind":"sound"|"photo","name":…,"size":…}`, followed by its
@@ -101,6 +102,7 @@ WebSocket `/v1/ws`, JSON text messages with a type `t`.
 | `{"t":"msg","topic":…,"data":…}` | |
 | `{"t":"ice","servers":[{"urls":[…],"username":…,"credential":…}],"relay":true,"ttl":86400,"video":1000}` | `video` only without an accepted key, on a relay that is open for everybody: what each phone may send for the picture, in kbit/s. 0: only sound. With `"relay":false` that relay has nothing left at the moment |
 | `{"t":"relay","relay":true,"video":300}` | this has changed. The client asks for ICE servers again if `relay` has changed |
+| `{"t":"ice",…}` without being asked | other servers from now on, for example because a relay has failed |
 | `{"t":"pong"}` | |
 | `{"t":"error","code":…}` | `bad-message`, `too-many-topics`, `rate-limited`, `bad-relay-key`, `replaced` |
 
@@ -132,3 +134,12 @@ with these signals:
 The ephemeral keys make sure that a photo of the QR code does not reveal the later traffic.
 `pk` and the digits make sure that somebody with a photo cannot get between the phones during pairing either.
 The relay key, however, is readable for everybody who sees the code.
+
+### Browsers that only watch
+
+Here the browser shows the code: `schlummerfunk://watch?d=` + base64url of `{"v":1,"s":…,"exp":…,"name":…,"server":"wss://…","pk":base64url(SHA-256(browser's pub))}`.
+It joins the topic of the secret as `parent` and repeats `pair-req` until the baby phone, which has scanned the code, answers with `pair-ok`. The baby phone accepts only the `pub` that
+matches `pk`. Nobody compares digits: the baby phone has seen the key of the browser itself, and the browser gets an answer only from somebody who has seen its screen.
+The code shows nothing but this browser's wish to watch, so a photo of it is of use only to somebody who wants to show their own baby phone there.
+
+After that a browser is like a parent phone with fewer rights: of its `ctl` messages only `video` in `want` has an effect, it cannot send files, and `caps` contains only `videoAllowed` and `name`.

@@ -43,6 +43,16 @@ and call one person after the other. Ways: phone call on loudspeaker, SMS, Teleg
 A call from the baby phone is set to the lowest call volume, so that the other person does not wake the child. A low battery is only written about.
 The parent phone cannot tell whether somebody has answered, so it goes on until the alarm is silenced or over.
 
+## Browsers and TVs
+
+A page of the server shows a code with a one-time secret and the fingerprint of the browser's key; the baby phone scans it. So the usual pairing runs the other way round, and
+no digits need to be compared. A browser may do nothing but watch: the baby phone ignores everything else, never passes on the relay key, and does not count it as a parent phone.
+The browser keeps its keys in a form that scripts cannot read. It covers a picture that is older than 5 seconds. It does not ring, because browsers fall asleep without notice.
+
+## Smart home
+
+Either phone can report to an MQTT broker (with discovery for Home Assistant) or a webhook. It only sends and takes no orders, so a broken smart home cannot disturb the monitoring.
+
 ## Silence on the baby phone
 
 While it watches, the app switches on its own "do not disturb" profile, which lets only alarm clocks and media through. Android combines
@@ -64,7 +74,10 @@ the parent phone presses "play", "pause" and "next", or opens a shared link ther
 
 ## Noise filter
 
-Off until the parents switch it on. The baby phone names sounds with the YAMNet model; the parent phone shows them.
+Single short noises, such as clicks, do not alert unless they come from a person. Louder noise rings sooner. Alerts can be paused until the baby sleeps
+(5 minutes of quiet, at most 45 minutes); the connection is watched all the time.
+
+The filter is off until the parents switch it on. The baby phone names sounds with the YAMNet model; the parent phone shows them.
 Only dogs, traffic and weather can be ignored, only if two looks in a row are certain and no voice, cry or alarm has more than a trace,
 for at most 5 seconds at a time and 10 seconds within two minutes. If recognition is unsure, late or broken, the noise is let through.
 Measured before release: 40 recordings of crying babies and 120 of talking children, also at 2 to 5 % of the loudness: none was ever ignored.

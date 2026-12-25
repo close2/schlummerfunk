@@ -43,6 +43,12 @@ Test the Pixel and the Samsung in both roles. The parent phone **unplugged, lyin
 | Restart the parent phone while monitoring and do not unlock it | it chimes until somebody looks |
 | Play a soothing sound with "Alerts only", wait a minute, then speak loudly next to the baby phone | silent during the sound, rings when you speak |
 | Test the call from the baby phone ("Call or message somebody") | the room is heard well there, the other person hardly on the baby phone |
+| Tap with a finger nail next to the baby phone, once every few seconds | no alert. Crying (a recording) alerts after some seconds, loud crying sooner |
+| "No noise alerts until the baby sleeps", then noise | no alert; it ends after 5 quiet minutes. Switch off Wi-Fi during the pause: the alarm rings as always |
+| Night light from the parent phone, baby phone with the app open | the screen glows red and comes up slowly; no light if the app is not on the screen, and the parent phone says so |
+| Watch the picture for some minutes, then cover and uncover the camera, and switch to another camera app on the baby phone | a picture that stands still is covered with a hint, and returns by itself |
+| Open `https://<server>/watch` on a computer and a TV, scan the code with the baby phone | picture and sound; the parent phone goes on undisturbed; the baby phone shows the browser |
+| Smart home: MQTT or webhook, then noise | the state changes in Home Assistant within a second or two |
 | Turn the media volume of the parent phone to zero | a soft chime after about 10 s, "Turn up" on the screen |
 | Connect and disconnect Bluetooth headphones on the parent phone | a soft chime, the screen names them; afterwards the speaker plays again |
 | Incoming phone call on each phone | afterwards the sound works again, or an alarm rings |

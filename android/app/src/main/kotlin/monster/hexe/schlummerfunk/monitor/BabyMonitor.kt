@@ -127,6 +127,10 @@ class BabyMonitor(
     /** Asked for by a parent phone that seems to be connected already. They replace the old session only when it has answered:
      *  the request alone could be an old one that somebody has recorded. */
     private val candidates = HashMap<String, Listener>()
+    /** A browser may watch, but does not replace a parent phone: it never rings. */
+    private val parentConnected get() = sessions.values.any { !it.pair.viewer && it.session.connected }
+    /** Parents choose the camera, also for browsers. */
+    private var chosen = Want()
     private var rtc: Rtc? = null
     private var audioSource: AudioSource? = null
     private var audioTrack: AudioTrack? = null
@@ -148,6 +152,15 @@ class BabyMonitor(
     private val motion = MotionDetector()
     @Volatile private var motionLevel = 0
     private var lastMotionFrame = 0L
+    /** When the camera has delivered something. */
+    @Volatile private var pictureAt = 0L
+    private var movedAt = 0L
+
+    /** Night light: percent, and when it goes off by itself. */
+    private var light = 0
+    private var lightUntil = 0L
+    /** The user interface is on the screen, so there can be a light. */
+    var visible = false
 
     private val settings get() = store.data.settings
     private val videoAllowed get() = settings.allowVideo && MonitorService.cameraReady &&
@@ -190,6 +203,9 @@ class BabyMonitor(
         router.execute { m?.closeAll() }
         router.shutdown()
     }
+
+    /** A paired phone is not connected. */
+    val somebodyMissing: Boolean get() = store.data.pairs.any { it.role == Role.BABY && !it.viewer && sessions[it.id]?.session?.connected != true }
 
     private fun drop(id: String, why: String) {
         val l = sessions.remove(id) ?: return
@@ -297,7 +313,7 @@ class BabyMonitor(
             }
             limitVideo() // first, because it can switch off the camera
             val message = Live(Live.HEARTBEAT, beat, power.percent, power.charging, power.hot,
-                mic = if (ok) "ok" else status.name.lowercase(), video = cameraConfig != null, sound = sound.on)
+                mic = if (ok) "ok" else status.name.lowercase(), video = cameraConfig != null, sound = sound.on, lit = light, vis = visible)
             sessions.values.forEach { it.session.send(message.copy(lim = it.session.videoLimit)) }
             sessions.values.forEach { l -> l.session.stats { s -> l.relayUrl = s.relayUrl; if (l.route != s.route) { l.route = s.route; changed() } } }
             if (power.hot && cameraConfig != null) {
@@ -315,6 +331,12 @@ class BabyMonitor(
                 tearDown()
                 build()
             }
+            if (cameraConfig != null && now - pictureAt > 20_000) {
+                Diag.log("the camera delivers nothing, starting it again")
+                cameraBlockedUntil = now + 2_000
+                applyWants()
+            }
+            if (light > 0 && lightUntil in 1..now) { light = 0; changed() }
             if (cameraConfig == null && cameraBlockedUntil in 1..now) { cameraBlockedUntil = 0; applyWants() }
         }
         sessions.entries.filter { (_, l) -> now - l.lastHeard > if (l.session.connected) 45_000 else 60_000 }.map { it.key }
@@ -341,21 +363,22 @@ class BabyMonitor(
 
     private fun watchAlone(now: Long) {
         val reach = settings.reach
-        val connected = sessions.values.any { it.session.connected }
+        val connected = parentConnected
         if (connected) parentSeen = now
-        val unpaired = store.data.pairs.none { it.role == Role.BABY }
+        val unpaired = store.data.pairs.none { it.role == Role.BABY && !it.viewer }
         val calling = notifier.inCall
         if (wasInCall && !calling) mic.reset() // Android had muted it
         wasInCall = calling
 
         val listen = reach.ready && !connected && (unpaired || now - parentSeen > 5_000)
-        if (listen && ownMicrophone == null) {
+        val recording = sessions.values.any { it.session.connected } // for a browser, and then we hear the same
+        if (listen && !recording && ownMicrophone == null) {
             mic.reset()
             ownMicrophone = OwnMicrophone { pcm, rate, channels ->
                 mic.onSamples(pcm, rate, channels)
                 recognizer.window.onSamples(pcm, rate, channels)
             }
-        } else if (!listen) {
+        } else if (!listen || recording) {
             ownMicrophone?.stop()
             ownMicrophone = null
         }
@@ -398,11 +421,9 @@ class BabyMonitor(
         }
         val verdict = recognizer.verdict()
         val above = floor.onLevel(now, level, sound.on, sound.changedAt)
-        if (ownMicrophone != null) {
-            val threshold = NoiseGate.threshold(settings.sensitivity)
-            val counts = if (settings.filterOthers) filter.counts(now, level >= threshold, verdict) else level >= threshold
-            noise.onLevel(now, level, threshold, above, counts, late = settings.filterOthers)
-        }
+        val threshold = NoiseGate.threshold(settings.sensitivity)
+        val counts = if (settings.filterOthers) filter.counts(now, level >= threshold, verdict) else level >= threshold
+        noise.onLevel(now, level, threshold, above, counts, late = settings.filterOthers, baby = verdict?.kind?.human == true, patient = settings.quietLater)
         val message = Live(Live.LEVEL, db = level, snd = verdict?.kind?.id, oth = true.takeIf { verdict?.other == true }, flr = above)
         sessions.values.forEach { it.session.send(message) }
     }
@@ -411,7 +432,8 @@ class BabyMonitor(
 
     private fun applyWants() {
         val now = SystemClock.elapsedRealtime()
-        val wants = sessions.values.map { it.want.copy(video = it.picture) }
+        val wants = sessions.values.sortedBy { it.pair.viewer }.map {
+            if (it.pair.viewer) Want(it.picture, boost = chosen.boost, camera = chosen.camera) else it.want.copy(video = it.picture) }
         val watching = wants.filter { it.video }
         val needed = videoAllowed && !power.hot && now >= cameraBlockedUntil && wants.any { it.video || it.motion }
         val config = if (needed) CameraConfig(
@@ -437,10 +459,11 @@ class BabyMonitor(
     private fun createCamera() {
         val r = rtc ?: return
         val source = r.factory.createVideoSource(false)
-        source.adaptOutputFormat(1280, 720, 20)
+        source.adaptOutputFormat(Camera.WIDTH, Camera.HEIGHT, 20)
         videoSource = source
         videoTrack = r.factory.createVideoTrack("picture", source).apply { addSink(motionSink) }
         motion.reset()
+        pictureAt = SystemClock.elapsedRealtime()
         camera = Camera(context, r.egl.eglBaseContext, source) {
             scope.launch {
                 cameraBlockedUntil = SystemClock.elapsedRealtime() + 15_000
@@ -463,11 +486,13 @@ class BabyMonitor(
 
     private val motionSink = VideoSink { frame: VideoFrame ->
         val now = SystemClock.elapsedRealtime()
+        pictureAt = now
         val sensitivity = motionLevel
         if (sensitivity > 0 && now - lastMotionFrame >= 500) {
             lastMotionFrame = now
             if (motion.onImage(now, shrink(frame), sensitivity)) scope.launch {
                 log.add(LogKind.MOTION)
+                movedAt = System.currentTimeMillis()
                 sessions.values.filter { it.want.motion }.forEach { it.session.send(Ctl(Ctl.EVENT, name = "motion")) }
             }
         }
@@ -519,17 +544,20 @@ class BabyMonitor(
 
     private fun sendCaps(l: Listener) {
         l.sharedKey = workingRelayKey(l)
+        if (l.pair.viewer) return l.session.send(Ctl(Ctl.CAPS, videoAllowed = videoAllowed, name = settings.babyName.ifEmpty { null }))
         l.session.send(Ctl(Ctl.CAPS, videoAllowed = videoAllowed, hasFile = settings.soundFile.isNotEmpty(), relayKey = l.sharedKey,
             name = settings.babyName.ifEmpty { null }, symbol = settings.babySymbol.ifEmpty { null }, photo = settings.babyPhoto.ifEmpty { null },
-            files = store.data.files, loud = disturbance.first, gaps = disturbance.second, alarmAt = disturbance.third))
+            files = store.data.files, loud = disturbance.first, gaps = disturbance.second, alarmAt = disturbance.third, light = true))
     }
 
     override fun onCtl(session: Session, message: Ctl) {
         val l = of(session) ?: return
         l.lastHeard = SystemClock.elapsedRealtime()
+        if (l.pair.viewer && message.k != Ctl.WANT) return
         when (message.k) {
             Ctl.WANT -> {
                 l.want = message.want ?: return
+                if (!l.pair.viewer) chosen = l.want
                 applyWants()
             }
             Ctl.TALK -> {
@@ -555,6 +583,13 @@ class BabyMonitor(
                     source == null -> session.send(Ctl(Ctl.EVENT, name = "soundFailed"))
                     else -> sound.play(source, message.volume ?: 50, message.minutes ?: 0, SystemClock.elapsedRealtime())
                 }
+                changed()
+            }
+            Ctl.LIGHT -> {
+                val before = light
+                light = (message.volume ?: 0).coerceIn(0, 100)
+                lightUntil = message.minutes?.takeIf { it in 1..1440 }?.let { SystemClock.elapsedRealtime() + it * 60_000L } ?: 0
+                if (before == 0 && light > 0) log.add(LogKind.LIGHT, l.pair.name)
                 changed()
             }
             Ctl.GET -> settings.babyPhoto.takeIf { it == message.file && blobs.has(it) }?.let {
@@ -584,8 +619,8 @@ class BabyMonitor(
         }
     }
 
-    override fun onFile(session: Session, message: FileMessage) { of(session)?.files?.onMessage(message) }
-    override fun onFileData(session: Session, data: ByteArray) { of(session)?.files?.onData(data) }
+    override fun onFile(session: Session, message: FileMessage) { of(session)?.takeIf { !it.pair.viewer }?.files?.onMessage(message) }
+    override fun onFileData(session: Session, data: ByteArray) { of(session)?.takeIf { !it.pair.viewer }?.files?.onData(data) }
 
     override fun onTracks(session: Session, audio: AudioTrack?, video: VideoTrack?) {}
 
@@ -614,8 +649,9 @@ class BabyMonitor(
     }
 
     override fun fill(state: UiState) = state.copy(
-        listeners = sessions.values.filter { it.session.connected }.map { ListenerState(it.pair.id, it.pair.name, it.route, it.watching, it.talking) },
+        listeners = sessions.values.filter { it.session.connected }.map { ListenerState(it.pair.id, it.pair.name, it.route, it.watching, it.talking, it.pair.viewer) },
         micLevel = level.takeIf { ownMicrophone != null || sessions.values.any { it.session.connected } }, alone = alone,
         micOk = micWasOk, cameraOn = cameraConfig != null, soundOn = sound.on, hot = power.hot,
+        light = light, noisy = noise.active, movedAt = movedAt, battery = power.percent, charging = power.charging,
     )
 }

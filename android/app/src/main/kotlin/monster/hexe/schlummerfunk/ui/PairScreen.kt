@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -104,6 +105,45 @@ fun PairScreen(state: UiState, client: Client, close: () -> Unit) {
                 if (pairing.phase != PairingPhase.FULL) {
                     if (baby) Button({ client.send(Command.CreateInvite) }) { Text(stringResource(R.string.try_again)) } else Join()
                 }
+            }
+        }
+    }
+}
+
+/** Baby phone: scans the code that a browser shows. */
+@Composable
+fun WatchScreen(state: UiState, client: Client, close: () -> Unit) {
+    val pairing = state.pairing
+    val scan = rememberLauncherForActivityResult(ScanContract()) { r -> r.contents?.let { client.send(Command.JoinInvite(it)) } }
+    val context = LocalContext.current
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    Section {
+        when (pairing?.phase) {
+            PairingPhase.SEARCHING -> {
+                CircularProgressIndicator()
+                Text(stringResource(R.string.watch_searching))
+            }
+            PairingPhase.DONE -> {
+                Text(stringResource(R.string.pair_done, pairing.peerName), color = Good, style = MaterialTheme.typography.titleLarge)
+                Button(close) { Text(stringResource(R.string.ok)) }
+            }
+            else -> {
+                if (pairing != null) Text(stringResource(when (pairing.phase) {
+                    PairingPhase.EXPIRED -> R.string.pair_expired
+                    PairingPhase.OUTDATED -> R.string.pair_outdated
+                    PairingPhase.FULL -> R.string.watch_full
+                    else -> R.string.pair_invalid
+                }), color = Bad)
+                Text(stringResource(R.string.watch_open))
+                SelectionContainer { Text(state.settings.server.replaceFirst("ws", "http").trimEnd('/') + "/watch", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleLarge) }
+                Text(stringResource(R.string.watch_scan))
+                Button({
+                    scan.launch(ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE).setBeepEnabled(false).setOrientationLocked(false).setPrompt(""))
+                }, Modifier.fillMaxWidth()) { Text(stringResource(R.string.pair_scan)) }
+                TextButton({ clipboard.primaryClip?.getItemAt(0)?.coerceToText(context)?.let { client.send(Command.JoinInvite(it.toString())) } }) {
+                    Text(stringResource(R.string.pair_paste))
+                }
+                Small(stringResource(R.string.watch_text))
             }
         }
     }

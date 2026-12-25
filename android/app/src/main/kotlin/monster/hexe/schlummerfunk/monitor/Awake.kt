@@ -20,9 +20,14 @@ class Awake(private val context: Context) {
     private val wake = context.getSystemService(PowerManager::class.java)
         .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "schlummerfunk:monitor").apply { setReferenceCounted(false) }
 
-    @Suppress("DEPRECATION") // the replacement only works while the screen is on
+    /**
+     * Since Android 14 there is only the lock for low latency, and it works only while this app is on the screen. That is one more
+     * reason for the night screen. With the screen off, the packets that arrive all the time keep the Wi-Fi from sleeping for long.
+     */
+    @Suppress("DEPRECATION")
     private val wifi = context.applicationContext.getSystemService(WifiManager::class.java)
-        .createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "schlummerfunk:monitor").apply { setReferenceCounted(false) }
+        .createWifiLock(if (Build.VERSION.SDK_INT >= 34) WifiManager.WIFI_MODE_FULL_LOW_LATENCY else WifiManager.WIFI_MODE_FULL_HIGH_PERF, "schlummerfunk:monitor")
+        .apply { setReferenceCounted(false) }
 
     @SuppressLint("WakelockTimeout") // the whole night is the purpose; released in off()
     fun on() {
