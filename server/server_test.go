@@ -111,6 +111,24 @@ func TestForwardingAndPresence(t *testing.T) {
 	}
 }
 
+func TestOtherServers(t *testing.T) {
+	_, url := startHub(t, map[string]string{"SF_OTHER_SERVERS": "wss://b.example.org, wss://c.example.org"})
+	ws, _, err := websocket.Dial(t.Context(), url+"/v1/ws", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.CloseNow()
+	m := (&phone{t, ws}).want("welcome")
+	if len(m.Others) != 2 || m.Others[0] != "wss://b.example.org" {
+		t.Fatalf("got %+v", m)
+	}
+	for _, bad := range []string{"b.example.org", "https://b.example.org", "ws://b.example.org", "wss://u:p@b.example.org", "wss://a,wss://b,wss://c"} {
+		if _, err := LoadConfig(func(k string) string { return map[string]string{"SF_OTHER_SERVERS": bad}[k] }); err == nil {
+			t.Errorf("%q was accepted", bad)
+		}
+	}
+}
+
 func TestReconnectReplacesDeadConnection(t *testing.T) {
 	_, url := startHub(t, nil)
 	baby, old := dial(t, url), dial(t, url)

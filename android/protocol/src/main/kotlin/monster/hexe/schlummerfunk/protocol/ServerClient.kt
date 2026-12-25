@@ -34,6 +34,8 @@ class ServerClient(
         fun onMessage(client: ServerClient, topic: String, data: String)
         fun onIceServers(client: ServerClient, servers: List<IceServer>, relay: Boolean)
         fun onServerError(client: ServerClient, code: String)
+        /** The operator has more servers, which can take over. */
+        fun onOtherServers(client: ServerClient, urls: List<String>)
     }
 
     private val topics = LinkedHashMap<String, Role>()
@@ -142,6 +144,7 @@ class ServerClient(
                         connected = true
                         topics.forEach { (topic, role) -> send(Frame("join", topic = topic, role = role.wire)) }
                         listener.onServerState(this, true)
+                        listener.onOtherServers(this, it.others.orEmpty())
                     } else {
                         // The relay credentials expire after a day. If the server was busy, ask earlier.
                         if (it.t == "ice") nextIce = time + if (relayKey != null && it.relay != true) ICE_RETRY else ICE_REFRESH

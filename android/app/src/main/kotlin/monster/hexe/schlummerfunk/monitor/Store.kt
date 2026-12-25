@@ -53,6 +53,8 @@ data class Stored(
     val settings: Settings = Settings(),
     val pairs: List<StoredPair> = emptyList(),
     val lanPort: Int = 0,
+    /** Server address to the other servers of the same operator. */
+    val otherServers: Map<String, List<String>> = emptyMap(),
     /** Version 0.1.5 has switched on "do not disturb" of the whole phone. */
     val quieted: Boolean = false,
     /** Id of this app's own "do not disturb" profile. */

@@ -96,7 +96,7 @@ WebSocket `/v1/ws`, JSON text messages with a type `t`.
 
 | Server → client | |
 |---|---|
-| `{"t":"welcome","v":1}` | |
+| `{"t":"welcome","v":1,"others":["wss://…"]}` | `others` (optional): at most two servers that take over if this one fails. The client stores them and uses all servers at the same time, with the same topics and relay key. Only the server that the pair was made with may name others |
 | `{"t":"peer","topic":…,"online":true}` | the other role came or went |
 | `{"t":"msg","topic":…,"data":…}` | |
 | `{"t":"ice","servers":[{"urls":[…],"username":…,"credential":…}],"relay":true,"ttl":86400}` | |

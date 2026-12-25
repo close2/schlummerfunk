@@ -415,6 +415,39 @@ class EndToEndTest {
         }
     }
 
+    /** The server that relays fails in the middle of the night. The other one takes over before an alarm is due. */
+    @Test fun anotherRelayTakesOver() {
+        val server = relayServer()
+        assumeTrue("no root", device.executeShellCommand("su 0 id").contains("uid=0"))
+        Rtc.onlyRelay = true
+        val baby = Phone(Role.BABY, "baby")
+        val parent = Phone(Role.PARENT, "parent")
+        for (p in listOf(baby, parent)) p.set { it.copy(warnSeconds = 10, alarmSeconds = 30) }
+        val key = Crypto.randomBytes(32).toBase64()
+        baby.start(StoredPair("p", "Parent", Role.BABY, key, server, relayKey))
+        parent.start(StoredPair("p", "Baby", Role.PARENT, key, server, relayKey))
+        fun seen() = parent.state().babies.single()
+        eventually("connected through a relay") { seen().health == LinkHealth.OK && seen().route == Route.RELAY }
+        eventually("both relays are known") { listOf(baby, parent).all { p -> p.on { p.signaling.iceServers("p").count { it.credential != null } == 2 } } }
+        try {
+            for ((round, ports) in listOf(listOf(3478, 8080), listOf(3479, 8081)).withIndex()) { // one of the two rounds hits the one in use
+                Thread.sleep(3000)
+                ports.forEach { firewall("-I INPUT -p tcp --sport $it -j DROP"); firewall("-I INPUT -p udp --sport $it -j DROP") }
+                val start = SystemClock.elapsedRealtime()
+                var worst = 0
+                while (SystemClock.elapsedRealtime() - start < 40_000) {
+                    worst = maxOf(worst, seen().secondsSilent)
+                    assertFalse("alarm in round $round: ${parent.state()}", parent.state().problems.any { it.reason.urgent })
+                    Thread.sleep(250)
+                }
+                assertEquals(LinkHealth.OK, seen().health)
+                android.util.Log.i("schlummerfunk", "TEST server $round failed, silence of at most $worst s")
+                firewall("-F INPUT")
+                Thread.sleep(25_000) // it is back, and the phones have noticed
+            }
+        } finally { firewall("-F INPUT") }
+    }
+
     /** Entering the key is enough, on either phone, and nobody has to pair again. */
     @Test fun relayKeyInSettings() {
         val baby = startParentWithUserInterface(relayServer())

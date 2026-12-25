@@ -4,10 +4,13 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
 )
+
+const maxOtherServers = 2
 
 // Config comes from environment variables only. DEPLOY.md documents them.
 type Config struct {
@@ -15,6 +18,7 @@ type Config struct {
 	MetricsListen  string
 	PublicHost     string
 	TrustedProxies []netip.Prefix
+	OtherServers   []string
 
 	StunListen     string
 	StunPublicPort int
@@ -89,6 +93,17 @@ func LoadConfig(getenv func(string) string) (*Config, error) {
 			break
 		}
 		c.TrustedProxies = append(c.TrustedProxies, prefix)
+	}
+
+	c.OtherServers = splitList(str("OTHER_SERVERS", ""))
+	for _, s := range c.OtherServers {
+		u, err := url.Parse(s)
+		if err != nil || u.Host == "" || u.User != nil || !(u.Scheme == "wss" || u.Scheme == "ws" && u.Hostname() == "127.0.0.1") {
+			fail("OTHER_SERVERS", fmt.Errorf("%q must look like wss://host", s))
+		}
+	}
+	if len(c.OtherServers) > maxOtherServers {
+		fail("OTHER_SERVERS", fmt.Errorf("phones use at most %d", maxOtherServers))
 	}
 
 	keys := str("RELAY_KEYS", "")

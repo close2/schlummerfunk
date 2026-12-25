@@ -17,7 +17,8 @@ It does three things:
 
 All content is end-to-end encrypted between the phones. The server never sees audio, video or keys.
 
-**Run exactly one instance.** Both phones must reach the same process, so no load balancing.
+**One address, one instance.** Both phones must reach the same process, so no load balancing and no DNS name with several servers behind it:
+the phones could end up on different ones and never find each other. For a second server see [Several servers](#several-servers).
 
 ## Get the binary
 
@@ -119,6 +120,7 @@ Environment variables only. Every one has a default; an invalid value stops the 
 | `SF_METRICS_LISTEN` | off | e.g. `127.0.0.1:9090`, serves Prometheus `/metrics`. Do not expose it |
 | `SF_STUN_LISTEN` | `:3478` | STUN and relay listener, IPv4 and IPv6; `off` disables it |
 | `SF_STUN_PUBLIC_PORT` | `3478` | port of STUN and relay as seen from the internet. Also used for an external `SF_STUN_HOST`, so keep `3478` if you use one |
+| `SF_OTHER_SERVERS` | none | up to two more servers that take over if this one fails, e.g. `wss://b.example.org`. See [Several servers](#several-servers) |
 | `SF_MAX_CONNECTIONS` | `5000` | all WebSocket connections |
 | `SF_MAX_CONNECTIONS_PER_IP` | `32` | per IPv4 address or IPv6 /64 |
 
@@ -149,6 +151,34 @@ passes it on to the parent phones the next time they are connected. Pairing agai
 
 For the strictest networks, port 443 works best for the TLS relay. This needs a second public address, or a proxy
 that forwards raw TCP. Then set `SF_TLS_PUBLIC_PORT=443`. It is not needed for a normal setup.
+
+## Several servers
+
+Two or three independent servers protect against the failure of one, best at different providers or places. They do not talk to each other.
+
+- Every server has **its own DNS name**, certificate and public address, and the whole setup described above.
+- All of them have the **same relay keys**.
+- Only the server that is entered in the app needs to know the others: `SF_OTHER_SERVERS=wss://b.example.org`.
+
+The app (0.1.10 or later) learns the other servers the first time it is connected and remembers them. From then on both phones are connected to all of
+them at the same time and know all relays. If a server fails, signaling goes on without a pause, and a relayed connection changes to another relay
+within some seconds. Removing a server from the list takes effect the next time the phones connect to the first one.
+
+Phones that have never reached the first server do not know the others. The names in this list must be yours: phones give them the relay key.
+
+## How much a relay needs
+
+Only phones that cannot connect directly use the relay, never phones in the same Wi-Fi.
+
+- **Traffic:** listening costs about 65 kbit/s, which is 0.3 GB in 10 hours and about 9 GB a month for one parent phone that is relayed every night.
+  Video costs up to 1 Mbit/s more, or 0.5 GB an hour. Every byte comes in once and goes out once.
+- **Processor:** measured on an old server processor (EPYC 7301): about 300 listening phones or 100 video streams for each core.
+  One process handles at most about 800 listening phones.
+- **Memory:** 40 MB for 1000 relayed connections, plus the buffers mentioned under Requirements.
+- **Ports:** both phones reserve ports as soon as they have a key, even if they end up with a direct connection. Plan 10 for each pair that is
+  connected at the same time, and widen `SF_RELAY_PORT_MIN` to `SF_RELAY_PORT_MAX` and the firewall accordingly. The default range is enough for about 20 pairs.
+
+There are no limits per key: whoever has one can use the relay as much as they like. Give every family its own, so that you can remove it.
 
 ## Security notes
 

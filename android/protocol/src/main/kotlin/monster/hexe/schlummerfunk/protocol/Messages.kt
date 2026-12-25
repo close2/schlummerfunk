@@ -156,6 +156,7 @@ data class Frame(
     val servers: List<IceServer>? = null,
     val relay: Boolean? = null,
     val ttl: Int? = null,
+    val others: List<String>? = null,
 ) {
     fun encode(): String = Wire.json.encodeToString(serializer(), this)
 

@@ -42,6 +42,7 @@ type message struct {
 	Servers  []iceServer `json:"servers,omitempty"`
 	Relay    *bool       `json:"relay,omitempty"`
 	TTL      int         `json:"ttl,omitempty"`
+	Others   []string    `json:"others,omitempty"`
 }
 
 type iceServer struct {
@@ -291,7 +292,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	c.deliver(message{T: "welcome", V: 1})
+	c.deliver(message{T: "welcome", V: 1, Others: h.cfg.OtherServers})
 	limit := rate.NewLimiter(20, 100)
 	wrongKeys := 0
 	for {

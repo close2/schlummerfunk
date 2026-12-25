@@ -21,19 +21,21 @@ class SignalingTest {
     private val executor = Executors.newSingleThreadExecutor()
     private val scope = CoroutineScope(executor.asCoroutineDispatcher())
     private val key = PairKeys(ByteArray(32) { 7 })
-    private var server: Process? = null
+    private val servers = mutableListOf<Process>()
     private val open = mutableListOf<Phone>()
 
-    private inner class Phone(val role: Role) : Signaling.Listener {
+    private inner class Phone(val role: Role, known: Map<String, List<String>> = emptyMap()) : Signaling.Listener {
+        val others = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
         val signals = CopyOnWriteArrayList<Signal>()
         val errors = CopyOnWriteArrayList<String>()
         @Volatile var reachable = 0
-        val signaling = Signaling(scope, role, this)
+        val signaling = Signaling(scope, role, this, known = known)
         private val sequence = SignalSequence()
         init { open += this }
         override fun onSignal(id: String, signal: Signal) { signals += signal; check(signal.k != "bad") { "a fault" } }
         override fun onReachable(id: String) { reachable++ }
         override fun onStateChanged() {}
+        override fun onOtherServers(url: String, others: List<String>) { this.others[url] = others }
         override fun onServerError(url: String, code: String) { errors += code }
         fun send(k: String) = onThread { signaling.send("p", sequence.number(Signal(k, 1, 1, role.wire))) }
     }
@@ -50,21 +52,23 @@ class SignalingTest {
 
     @After fun close() {
         onThread { open.forEach { it.signaling.close() } }
-        scope.cancel(); executor.shutdown(); server?.destroy()
+        scope.cancel(); executor.shutdown(); servers.forEach { it.destroy() }
     }
 
     private fun freePort() = ServerSocket(0).use { it.localPort }
 
-    private fun startServer(port: Int, vararg env: Pair<String, String>) {
+    private fun startServer(port: Int, vararg env: Pair<String, String>): Process {
         val binary = System.getenv("SF_TEST_SERVER_BINARY")
         assumeTrue("SF_TEST_SERVER_BINARY is not set", binary != null && File(binary).canExecute())
-        server = ProcessBuilder(binary).apply {
+        val server = ProcessBuilder(binary).apply {
             environment() += mapOf("SF_LISTEN" to "127.0.0.1:$port", "SF_STUN_LISTEN" to "127.0.0.1:${freePort()}") + env
             redirectErrorStream(true); redirectOutput(ProcessBuilder.Redirect.DISCARD)
         }.start()
+        servers += server
         eventually("server starts") {
             try { URI("http://127.0.0.1:$port/healthz").toURL().readText() == "ok\n" } catch (_: java.io.IOException) { false }
         }
+        return server
     }
 
     @Test fun lanOnly() {
@@ -92,6 +96,38 @@ class SignalingTest {
         eventually("fault") { baby.signals.any { it.k == "bad" } && baby.errors.isNotEmpty() }
         parent.send("good")
         eventually("goes on") { baby.signals.any { it.k == "good" } }
+    }
+
+    /** The first server names a second one. Either may fail, also before the phones are started again. */
+    @Test fun anotherServerTakesOver() {
+        val a = freePort(); val b = freePort()
+        val urlA = "ws://127.0.0.1:$a"; val urlB = "ws://127.0.0.1:$b"
+        val relay = arrayOf("SF_RELAY_KEYS" to "a-relay-key-for-tests", "SF_RELAY_PUBLIC_IP" to "203.0.113.5")
+        val first = startServer(a, "SF_OTHER_SERVERS" to urlB, *relay)
+        val second = startServer(b, *relay)
+        val baby = Phone(Role.BABY); val parent = Phone(Role.PARENT)
+        for (p in listOf(baby, parent)) onThread { p.signaling.add("p", key, urlA, "a-relay-key-for-tests") }
+        eventually("both know the second one") { listOf(baby, parent).all { it.others[urlA] == listOf(urlB) } }
+        fun relays(p: Phone) = onThread { p.signaling.iceServers("p").count { it.credential != null } }
+        eventually("relays of both servers") { relays(baby) == 2 && relays(parent) == 2 }
+        parent.send("one")
+        eventually("arrives") { baby.signals.any { it.k == "one" } }
+        Thread.sleep(300)
+        assertEquals("only once", 1, baby.signals.count { it.k == "one" })
+
+        first.destroy(); first.waitFor()
+        parent.send("two")
+        eventually("the second one works at once", 1000) { baby.signals.any { it.k == "two" } }
+        assertTrue(onThread { parent.signaling.serverConnected("p") && parent.signaling.hasRelay("p") })
+
+        val late = Phone(Role.PARENT, parent.others.toMap())
+        onThread { parent.signaling.close(); late.signaling.add("p", key, urlA, null) }
+        eventually("a new start without the first one") { late.reachable > 0 }
+
+        startServer(a, *relay)
+        eventually("the operator has removed the second one", 20_000) { late.others[urlA] == emptyList<String>() && baby.others[urlA] == emptyList<String>() }
+        second.destroy()
+        eventually("everything goes over the first one again", 20_000) { late.signaling.let { s -> onThread { s.serverConnected("p") } }.also { late.send("three") } && baby.signals.any { it.k == "three" } }
     }
 
     @Test fun strangersOnTheLanAreThrownOut() {
@@ -135,7 +171,7 @@ class SignalingTest {
 
         // The server restarts: both come back without help.
         val before = parent.reachable
-        server!!.destroy(); server!!.waitFor()
+        servers.single().run { destroy(); waitFor() }
         startServer(port)
         eventually("reconnect", 20_000) { parent.reachable > before }
         parent.send("again"); eventually("again") { baby.signals.any { it.k == "again" } }

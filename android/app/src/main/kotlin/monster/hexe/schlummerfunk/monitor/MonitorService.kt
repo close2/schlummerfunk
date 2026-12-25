@@ -238,7 +238,7 @@ class MonitorService : Service(), Signaling.Listener {
             networks.start(store.data.settings.forceWifi)
             networksOn = true
         }
-        val s = Signaling(scope, role, this, networks::openLanSocket)
+        val s = Signaling(scope, role, this, networks::openLanSocket, store.data.otherServers)
         signaling = s
         signalingRole = role
         if (role == Role.BABY) {
@@ -459,6 +459,11 @@ class MonitorService : Service(), Signaling.Listener {
     override fun onStateChanged() {
         dirty = true
         monitor?.onIceServers()
+    }
+
+    override fun onOtherServers(url: String, others: List<String>) {
+        Diag.log("${others.size} other servers")
+        store.update { it.copy(otherServers = it.otherServers + (url to others)) }
     }
 
     override fun onServerError(url: String, code: String) {

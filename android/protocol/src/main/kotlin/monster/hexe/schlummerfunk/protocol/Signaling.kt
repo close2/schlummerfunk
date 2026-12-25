@@ -15,6 +15,8 @@ class Signaling(
     private val role: Role,
     private val listener: Listener,
     private val openSocket: (InetSocketAddress) -> Socket = { a -> Socket().apply { connect(a, 3000) } },
+    /** What servers have said earlier about [others], so that these also help if the first one is down at the start. */
+    known: Map<String, List<String>> = emptyMap(),
 ) : ServerClient.Listener {
     interface Listener {
         fun onSignal(id: String, signal: Signal)
@@ -22,6 +24,8 @@ class Signaling(
         fun onReachable(id: String)
         fun onStateChanged()
         fun onServerError(url: String, code: String)
+        /** [others] take over if [url] fails. To be stored and passed to the constructor next time. */
+        fun onOtherServers(url: String, others: List<String>) {}
     }
 
     private class Peer(val id: String, val keys: PairKeys, val server: String, var relayKey: String?, var lan: Set<InetSocketAddress>) {
@@ -32,6 +36,7 @@ class Signaling(
 
     private companion object {
         const val SILENT_MS = 6_000L
+        const val MAX_SERVERS = 3
     }
 
     private data class ServerId(val url: String, val relayKey: String?)
@@ -39,6 +44,7 @@ class Signaling(
     private val peers = LinkedHashMap<String, Peer>()
     private val servers = HashMap<ServerId, ServerClient>()
     private val ice = HashMap<ServerClient, Pair<List<IceServer>, Boolean>>()
+    private val others = HashMap(known)
     private var lanServer: LanServer? = null
     private var discovered: Set<InetSocketAddress> = emptySet()
 
@@ -80,13 +86,28 @@ class Signaling(
     /** The server knows one phone per role and pair. While two parent phones use the same pairing code, they take turns. */
     fun joinAgain(id: String) {
         val peer = peers[id] ?: return
-        client(id)?.takeIf { it.connected }?.join(peer.keys.serverTopic, role)
+        clients(id).filter { it.connected }.forEach { it.join(peer.keys.serverTopic, role) }
     }
 
-    private fun joinServer(peer: Peer) {
-        if (peer.server.isEmpty()) return
-        servers.getOrPut(ServerId(peer.server, peer.relayKey)) { ServerClient(scope, peer.server, peer.relayKey, this).also { it.start() } }
+    /** Both phones use all of them at the same time. So they find each other as long as one works, and nobody has to notice a failure. */
+    private fun urls(peer: Peer): List<String> = if (peer.server.isEmpty()) emptyList() else (listOf(peer.server) + others[peer.server].orEmpty()).distinct()
+
+    private fun joinServer(peer: Peer) = urls(peer).forEach { url ->
+        servers.getOrPut(ServerId(url, peer.relayKey)) { ServerClient(scope, url, peer.relayKey, this).also { it.start() } }
             .join(peer.keys.serverTopic, role)
+    }
+
+    override fun onOtherServers(client: ServerClient, urls: List<String>) {
+        // Only the server that the user has chosen may name others: they get the relay key, too.
+        val users = peers.values.filter { it.server == client.url }
+        if (users.isEmpty()) return
+        val new = urls.filter { it.isNotEmpty() && it != client.url && isServerUrl(it) }.distinct().take(MAX_SERVERS - 1)
+        val old = others[client.url].orEmpty()
+        if (new == old) return
+        others[client.url] = new
+        users.forEach { p -> (old - new.toSet()).forEach { leaveServer(p, it) } }
+        users.forEach(::joinServer)
+        listener.onOtherServers(client.url, new)
     }
 
     fun remove(id: String) {
@@ -97,11 +118,13 @@ class Signaling(
         leaveServer(peer)
     }
 
-    private fun leaveServer(peer: Peer) {
-        val key = ServerId(peer.server, peer.relayKey)
+    private fun leaveServer(peer: Peer) = urls(peer).forEach { leaveServer(peer, it) }
+
+    private fun leaveServer(peer: Peer, url: String) {
+        val key = ServerId(url, peer.relayKey)
         val client = servers[key] ?: return
         client.leave(peer.keys.serverTopic)
-        if (peers.values.none { it !== peer && it.server == peer.server && it.relayKey == peer.relayKey }) {
+        if (peers.values.none { it !== peer && url in urls(it) && it.relayKey == peer.relayKey }) {
             servers.remove(key)
             ice.remove(client)
             client.stop()
@@ -160,20 +183,21 @@ class Signaling(
 
     fun send(id: String, signal: Signal) {
         val peer = peers[id] ?: return
-        servers[ServerId(peer.server, peer.relayKey)]?.takeIf { it.connected }
-            ?.send(peer.keys.serverTopic, peer.keys.seal(signal, role, peer.keys.serverTopic))
+        clients(id).filter { it.connected }.forEach { it.send(peer.keys.serverTopic, peer.keys.seal(signal, role, peer.keys.serverTopic)) }
         val lan = peer.keys.lanTopic
         if (role == Role.BABY) lanServer?.send(lan, peer.keys.seal(signal, role, lan))
         else if (peer.clients.isNotEmpty()) peer.keys.seal(signal, role, lan).let { data -> peer.clients.values.forEach { it.send(data) } }
     }
 
-    private fun client(id: String) = peers[id]?.let { servers[ServerId(it.server, it.relayKey)] }
+    private fun clients(peer: Peer) = urls(peer).mapNotNull { servers[ServerId(it, peer.relayKey)] }
+    private fun clients(id: String) = peers[id]?.let(::clients).orEmpty()
 
-    fun iceServers(id: String): List<IceServer> = client(id)?.let { ice[it]?.first }.orEmpty()
-    /** Null until the server has answered. */
-    fun relayOffered(id: String): Boolean? = client(id)?.let { ice[it]?.second }
-    fun hasRelay(id: String): Boolean = client(id)?.let { ice[it]?.second } == true
-    fun serverConnected(id: String): Boolean = client(id)?.connected == true
+    /** Of all servers, so that a connection can also change to another relay. */
+    fun iceServers(id: String): List<IceServer> = clients(id).flatMap { ice[it]?.first.orEmpty() }.distinct()
+    /** Null until a server has answered. */
+    fun relayOffered(id: String): Boolean? = clients(id).mapNotNull { ice[it]?.second }.ifEmpty { null }?.any { it }
+    fun hasRelay(id: String): Boolean = relayOffered(id) == true
+    fun serverConnected(id: String): Boolean = clients(id).any { it.connected }
 
     private fun deliver(id: String, signal: Signal) {
         val peer = peers[id] ?: return
@@ -181,7 +205,7 @@ class Signaling(
     }
 
     private fun byServerTopic(client: ServerClient, topic: String) =
-        peers.values.find { it.keys.serverTopic == topic && servers[ServerId(it.server, it.relayKey)] === client }
+        peers.values.find { it.keys.serverTopic == topic && client in clients(it) }
 
     override fun onServerState(client: ServerClient, connected: Boolean) = listener.onStateChanged()
 
