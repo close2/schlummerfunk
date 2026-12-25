@@ -89,6 +89,8 @@ class BabyMonitor(
         var announced = false
         var watching = false
         var route = Route.NONE
+        var relayUrl: String? = null
+        val picture: Boolean get() = want.video && session.videoLimit != 0
     }
 
     private val mic = MicMeter { SystemClock.elapsedRealtime() }
@@ -202,14 +204,29 @@ class BabyMonitor(
 
     private fun dropCandidate(id: String) { candidates.remove(id)?.session?.close() }
 
+    /** A relay for everybody may be too busy for pictures. */
+    private fun limitVideo() {
+        var switched = false
+        for ((id, l) in sessions) {
+            val limit = Rtc.videoLimit ?: if (l.route == Route.RELAY) signaling.videoLimit(id, l.relayUrl) else null
+            if (limit == l.session.videoLimit) continue
+            Diag.log("relay limits the picture to ${limit ?: "-"} kbit/s")
+            val before = l.picture
+            l.session.videoLimit = limit
+            if (l.picture != before) switched = true
+        }
+        if (switched) applyWants()
+    }
+
     override fun onIceServers() {
+        limitVideo()
         (sessions + candidates).forEach { (id, l) -> l.session.setServers(signaling.iceServers(id)) }
         sessions.values.forEach { if (it.session.controlOpen && workingRelayKey(it) != it.sharedKey) sendCaps(it) }
     }
 
     /** Only a key that the server accepts is passed on. */
     private fun workingRelayKey(l: Listener): String? =
-        store.data.pairs.find { it.id == l.pair.id }?.relayKey?.takeIf { it.isNotEmpty() && signaling.hasRelay(l.pair.id) }
+        store.data.pairs.find { it.id == l.pair.id }?.relayKey?.takeIf { it.isNotEmpty() && signaling.keyAccepted(l.pair.id) }
 
     override fun onSignal(id: String, signal: Signal) {
         val pair = store.data.pairs.find { it.id == id } ?: return
@@ -280,8 +297,9 @@ class BabyMonitor(
             }
             val message = Live(Live.HEARTBEAT, beat, power.percent, power.charging, power.hot,
                 mic = if (ok) "ok" else status.name.lowercase(), video = cameraConfig != null, sound = sound.on)
-            sessions.values.forEach { it.session.send(message) }
-            sessions.values.forEach { l -> l.session.stats { s -> if (l.route != s.route) { l.route = s.route; changed() } } }
+            limitVideo()
+            sessions.values.forEach { it.session.send(message.copy(lim = it.session.videoLimit)) }
+            sessions.values.forEach { l -> l.session.stats { s -> l.relayUrl = s.relayUrl; if (l.route != s.route) { l.route = s.route; changed() } } }
             if (power.hot && cameraConfig != null) {
                 log.add(LogKind.HOT)
                 applyWants()
@@ -393,7 +411,7 @@ class BabyMonitor(
 
     private fun applyWants() {
         val now = SystemClock.elapsedRealtime()
-        val wants = sessions.values.map { it.want }
+        val wants = sessions.values.map { it.want.copy(video = it.picture) }
         val watching = wants.filter { it.video }
         val needed = videoAllowed && !power.hot && now >= cameraBlockedUntil && wants.any { it.video || it.motion }
         val config = if (needed) CameraConfig(
@@ -406,7 +424,7 @@ class BabyMonitor(
         } else releaseCamera()
         cameraConfig = config
         for (l in sessions.values) {
-            val on = config != null && l.want.video
+            val on = config != null && l.picture
             l.session.setVideo(if (on) videoTrack else null)
             if (on != l.watching) {
                 l.watching = on

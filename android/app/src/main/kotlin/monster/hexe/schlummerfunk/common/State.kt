@@ -120,6 +120,8 @@ data class BabyState(
     val videoOn: Boolean = false,
     val videoWidth: Int = 0,
     val videoHeight: Int = 0,
+    /** In kbit/s, set by a busy relay. 0: only sound. */
+    val videoLimit: Int? = null,
     val soundOn: Boolean = false,
     val hasSoundFile: Boolean = false,
     /** Null: this baby phone cannot store sounds. */
@@ -171,6 +173,8 @@ data class UiState(
     val micOk: Boolean = true,
     val serverConnected: Boolean? = null,
     val relayAvailable: Boolean = false,
+    /** The relay for everybody has nothing left at the moment. */
+    val relayPaused: Boolean = false,
     val relayKeyRejected: Boolean = false,
     /** There is a key, but the server has no relay. */
     val relayMissing: Boolean = false,

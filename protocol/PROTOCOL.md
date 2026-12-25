@@ -63,7 +63,7 @@ All are pre-negotiated. Messages are JSON with a kind `k`.
 
 | `k` | Direction | Content |
 |---|---|---|
-| `hb` | both, every 2 s | `n` counter, `bat` percent, `chg` charging, `hot`, `mic` (`ok`, `silent`, `dead`), `video`, `sound` |
+| `hb` | both, every 2 s | `n` counter, `bat` percent, `chg` charging, `hot`, `mic` (`ok`, `silent`, `dead`), `video`, `sound`, `lim` (optional: a busy relay limits the picture to this many kbit/s, 0: only sound) |
 | `lvl` | baby → parent, 4/s | `db`: loudest 20 ms since the last message, dBFS; `snd`: recognised kind of sound (`cry`, `dog`, … `unknown`), missing while undecided; `oth`: true if it is certainly not the baby; `flr`: only while a soothing sound plays, dBFS: anything quieter may be that sound and is no reason for an alert |
 
 **`ctl`** (id 1, reliable, ordered)
@@ -99,9 +99,13 @@ WebSocket `/v1/ws`, JSON text messages with a type `t`.
 | `{"t":"welcome","v":1,"others":["wss://…"]}` | `others` (optional): at most two servers that take over if this one fails. The client stores them and uses all servers at the same time, with the same topics and relay key. Only the server that the pair was made with may name others |
 | `{"t":"peer","topic":…,"online":true}` | the other role came or went |
 | `{"t":"msg","topic":…,"data":…}` | |
-| `{"t":"ice","servers":[{"urls":[…],"username":…,"credential":…}],"relay":true,"ttl":86400}` | |
+| `{"t":"ice","servers":[{"urls":[…],"username":…,"credential":…}],"relay":true,"ttl":86400,"video":1000}` | `video` only without an accepted key, on a relay that is open for everybody: what each phone may send for the picture, in kbit/s. 0: only sound. With `"relay":false` that relay has nothing left at the moment |
+| `{"t":"relay","relay":true,"video":300}` | this has changed. The client asks for ICE servers again if `relay` has changed |
 | `{"t":"pong"}` | |
 | `{"t":"error","code":…}` | `bad-message`, `too-many-topics`, `rate-limited`, `bad-relay-key`, `replaced` |
+
+The relay is a TURN server, but its relayed addresses exist only inside the server: they reach other relayed addresses of the same server and nothing else.
+Both phones therefore need a relay. Without a key, packets of up to 300 bytes (sound) go first; larger ones are dropped above the limit.
 
 ## LAN connection
 

@@ -26,20 +26,23 @@ type Config struct {
 	RelayHost      string
 	RelayKeys      []string
 	RelayPublicIP  net.IP
-	RelayBindIP    string
-	RelayPortMin   uint16
-	RelayPortMax   uint16
-	PeerAllowed    func(net.IP) bool // tests relay between loopback addresses
-	TLSListen      string
-	TLSPublicPort  int
-	TLSCert        string
-	TLSKey         string
+	RelayOpen      bool // for phones without a key too
+	StateFile      string
+
+	RelayMonthlyBytes int64
+	RelayAddressBytes int64 // a day
+	RelayMaxBits      int64 // a second
+
+	TLSListen     string
+	TLSPublicPort int
+	TLSCert       string
+	TLSKey        string
 
 	MaxConnections      int
 	MaxConnectionsPerIP int
 }
 
-func (c *Config) RelayEnabled() bool { return len(c.RelayKeys) > 0 }
+func (c *Config) RelayEnabled() bool { return c.RelayOpen || len(c.RelayKeys) > 0 }
 
 func LoadConfig(getenv func(string) string) (*Config, error) {
 	str := func(name, def string) string {
@@ -72,10 +75,10 @@ func LoadConfig(getenv func(string) string) (*Config, error) {
 		StunListen:          str("STUN_LISTEN", ":3478"),
 		StunPublicPort:      num("STUN_PUBLIC_PORT", 3478, 1, 65535),
 		RelayHost:           str("RELAY_HOST", ""),
-		PeerAllowed:         peerAllowed,
-		RelayBindIP:         str("RELAY_BIND_IP", "0.0.0.0"),
-		RelayPortMin:        uint16(num("RELAY_PORT_MIN", 49160, 1024, 65535)),
-		RelayPortMax:        uint16(num("RELAY_PORT_MAX", 49359, 1024, 65535)),
+		StateFile:           str("STATE_FILE", ""),
+		RelayMonthlyBytes:   int64(num("RELAY_MONTHLY_GB", 0, 0, 1000000)) * 1e9,
+		RelayAddressBytes:   int64(num("RELAY_DAILY_GB_PER_IP", 5, 0, 100000)) * 1e9,
+		RelayMaxBits:        int64(num("RELAY_MAX_MBIT", 100, 1, 100000)) * 1e6,
 		TLSListen:           str("TLS_LISTEN", ""),
 		TLSPublicPort:       num("TLS_PUBLIC_PORT", 5349, 1, 65535),
 		TLSCert:             str("TLS_CERT", ""),
@@ -106,6 +109,13 @@ func LoadConfig(getenv func(string) string) (*Config, error) {
 		fail("OTHER_SERVERS", fmt.Errorf("phones use at most %d", maxOtherServers))
 	}
 
+	switch v := str("RELAY_OPEN", "false"); v {
+	case "true", "false":
+		c.RelayOpen = v == "true"
+	default:
+		fail("RELAY_OPEN", fmt.Errorf("must be true or false"))
+	}
+
 	keys := str("RELAY_KEYS", "")
 	if file := str("RELAY_KEYS_FILE", ""); file != "" {
 		b, err := os.ReadFile(file)
@@ -123,14 +133,17 @@ func LoadConfig(getenv func(string) string) (*Config, error) {
 	if c.RelayEnabled() {
 		c.RelayPublicIP = net.ParseIP(str("RELAY_PUBLIC_IP", "")).To4()
 		if c.RelayPublicIP == nil {
-			fail("RELAY_PUBLIC_IP", fmt.Errorf("a public IPv4 address is required when relay keys are set"))
+			fail("RELAY_PUBLIC_IP", fmt.Errorf("a public IPv4 address is required for the relay"))
 		}
 		if c.StunListen == "off" {
-			fail("STUN_LISTEN", fmt.Errorf("must not be off when relay keys are set"))
+			fail("STUN_LISTEN", fmt.Errorf("must not be off, the relay needs it"))
 		}
 	}
-	if c.RelayPortMin > c.RelayPortMax {
-		fail("RELAY_PORT_MIN", fmt.Errorf("must not be above SF_RELAY_PORT_MAX"))
+	if c.RelayOpen && c.RelayMonthlyBytes == 0 {
+		fail("RELAY_MONTHLY_GB", fmt.Errorf("a relay for everybody needs a limit"))
+	}
+	if c.RelayMonthlyBytes > 0 && c.StateFile == "" {
+		fail("STATE_FILE", fmt.Errorf("needed to remember what was used this month"))
 	}
 	if c.TLSListen != "" && (c.TLSCert == "" || c.TLSKey == "") {
 		fail("TLS_LISTEN", fmt.Errorf("needs SF_TLS_CERT and SF_TLS_KEY"))

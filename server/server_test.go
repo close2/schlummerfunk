@@ -269,7 +269,10 @@ func TestConfigErrors(t *testing.T) {
 		{"SF_RELAY_KEYS": key},
 		{"SF_RELAY_KEYS": "short", "SF_RELAY_PUBLIC_IP": "203.0.113.5"},
 		{"SF_RELAY_KEYS_FILE": "/does/not/exist"},
-		{"SF_RELAY_PORT_MIN": "50000", "SF_RELAY_PORT_MAX": "40000"},
+		{"SF_RELAY_OPEN": "yes"},
+		{"SF_RELAY_OPEN": "true", "SF_RELAY_PUBLIC_IP": "203.0.113.5", "SF_STATE_FILE": "x"},
+		{"SF_RELAY_OPEN": "true", "SF_RELAY_PUBLIC_IP": "203.0.113.5", "SF_RELAY_MONTHLY_GB": "10"},
+		{"SF_RELAY_OPEN": "true", "SF_RELAY_MONTHLY_GB": "10", "SF_STATE_FILE": "x"},
 		{"SF_TLS_LISTEN": ":5349"},
 		{"SF_TRUSTED_PROXIES": "nonsense"},
 		{"SF_STUN_PUBLIC_PORT": "abc"},
@@ -282,11 +285,6 @@ func TestConfigErrors(t *testing.T) {
 
 func startTurn(t *testing.T, env map[string]string) (*IceService, string) {
 	t.Helper()
-	return startTurnWith(t, env, peerAllowed)
-}
-
-func startTurnWith(t *testing.T, env map[string]string, allowed func(net.IP) bool) (*IceService, string) {
-	t.Helper()
 	l, err := net.ListenPacket("udp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -295,7 +293,6 @@ func startTurnWith(t *testing.T, env map[string]string, allowed func(net.IP) boo
 	l.Close()
 	env["SF_STUN_LISTEN"] = addr
 	cfg := testConfig(t, env)
-	cfg.PeerAllowed = allowed
 	s, err := StartIce(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -334,11 +331,11 @@ func TestStunIsOpenButRelayIsNot(t *testing.T) {
 }
 
 func TestRelayCredentialsAndTargets(t *testing.T) {
-	s, addr := startTurn(t, map[string]string{"SF_RELAY_KEYS": key, "SF_RELAY_PUBLIC_IP": "203.0.113.5", "SF_RELAY_BIND_IP": "127.0.0.1"})
+	s, addr := startTurn(t, map[string]string{"SF_RELAY_KEYS": key, "SF_RELAY_PUBLIC_IP": "203.0.113.5"})
 	if _, err := turnClient(t, addr, "9999999999:sf", "forged").Allocate(); err == nil {
 		t.Fatal("forged credentials accepted")
 	}
-	servers, _ := s.Servers(true)
+	servers, _ := s.Servers("key")
 	c := turnClient(t, addr, servers[1].Username, servers[1].Credential)
 	relay, err := c.Allocate()
 	if err != nil {
@@ -348,10 +345,12 @@ func TestRelayCredentialsAndTargets(t *testing.T) {
 	if ip := relay.LocalAddr().(*net.UDPAddr).IP.String(); ip != "203.0.113.5" {
 		t.Fatal(ip)
 	}
-	if err := c.CreatePermission(&net.UDPAddr{IP: net.IPv4(192, 168, 1, 1), Port: 80}); err == nil {
-		t.Fatal("relay must not reach private networks")
+	for _, ip := range []net.IP{net.IPv4(192, 168, 1, 1), net.IPv4(127, 0, 0, 1), net.IPv4(1, 1, 1, 1)} {
+		if err := c.CreatePermission(&net.UDPAddr{IP: ip, Port: 80}); err == nil {
+			t.Fatalf("the relay must only lead to other phones, not to %v", ip)
+		}
 	}
-	if err := c.CreatePermission(&net.UDPAddr{IP: net.IPv4(1, 1, 1, 1), Port: 9}); err != nil {
+	if err := c.CreatePermission(&net.UDPAddr{IP: net.IPv4(203, 0, 113, 5), Port: 9}); err != nil {
 		t.Fatal(err)
 	}
 	if n := s.allocs.Load(); n != 1 {
@@ -369,11 +368,11 @@ func TestRelayAddressForPhones(t *testing.T) {
 		env["SF_RELAY_KEYS"], env["SF_RELAY_PUBLIC_IP"] = key, "8.8.4.4"
 		env["SF_TLS_LISTEN"], env["SF_TLS_PUBLIC_PORT"], env["SF_TLS_CERT"], env["SF_TLS_KEY"] = ":5349", "443", "c", "k"
 		s := &IceService{cfg: testConfig(t, env), secret: "x"}
-		servers, _ := s.Servers(true)
+		servers, _ := s.Servers("key")
 		if got := strings.Join(servers[1].URLs, " "); got != want {
 			t.Errorf("got %s, want %s", got, want)
 		}
-		if servers, _ := s.Servers(false); len(servers) != 1 {
+		if servers, _ := s.Servers(""); len(servers) != 1 {
 			t.Error("strangers must not learn the relay")
 		}
 	}
@@ -381,9 +380,8 @@ func TestRelayAddressForPhones(t *testing.T) {
 
 // Both phones use the relay, and what one sends reaches the other in both directions.
 func TestRelayForwards(t *testing.T) {
-	s, addr := startTurnWith(t, map[string]string{"SF_RELAY_KEYS": key, "SF_RELAY_PUBLIC_IP": "127.0.0.1", "SF_RELAY_BIND_IP": "127.0.0.1"},
-		func(ip net.IP) bool { return ip.IsLoopback() })
-	servers, _ := s.Servers(true)
+	s, addr := startTurn(t, map[string]string{"SF_RELAY_KEYS": key, "SF_RELAY_PUBLIC_IP": "203.0.113.5"})
+	servers, _ := s.Servers("key")
 	allocate := func() (*turn.Client, net.PacketConn) {
 		c := turnClient(t, addr, servers[1].Username, servers[1].Credential)
 		relay, err := c.Allocate()
@@ -419,16 +417,5 @@ func TestRelayForwards(t *testing.T) {
 	for i := range 100 {
 		pass(baby, parent, fmt.Sprintf("sound %d", i))
 		pass(parent, baby, fmt.Sprintf("voice %d", i))
-	}
-}
-
-func TestPeerAllowed(t *testing.T) {
-	for ip, want := range map[string]bool{
-		"1.1.1.1": true, "2a00:1450::1": true, "10.1.2.3": false, "::ffff:192.168.0.1": false, "127.0.0.1": false,
-		"100.64.0.1": false, "169.254.169.254": false, "::1": false, "fd00::1": false, "64:ff9b::a00:1": false, "239.1.1.1": false,
-	} {
-		if peerAllowed(net.ParseIP(ip)) != want {
-			t.Errorf("%s: want %v", ip, want)
-		}
 	}
 }

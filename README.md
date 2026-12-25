@@ -7,7 +7,7 @@ An open source baby monitor for two (or more) phones.
 - **Local first.** Works on your Wi-Fi or a phone hotspot, without internet.
 - **Private.** Pairing by QR code, end-to-end encrypted, no account, no analytics, no recording in a cloud.
 - **Tells you when it breaks.** If the connection or the microphone fails, an alarm starts quietly and rises. Smaller problems only chime.
-- **Self-hostable.** The small server only helps two phones find each other. An optional relay is protected by your own key.
+- **Self-hostable.** The small server only helps two phones find each other. An optional relay needs your own key, or is open for everybody within limits.
 
 > **Not a medical device.** schlummerfunk does not monitor breathing or health and does not
 > replace supervision by an adult. Keep phones and charging cables out of the child's reach.

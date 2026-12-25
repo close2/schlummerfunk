@@ -197,6 +197,32 @@ class SignalingTest {
         eventually("comes back") { parent.reachable > direct && onThread { baby.signaling.relayOffered("p") == false } }
     }
 
+    /** A relay for everybody, on servers that have used nothing, 95 % and all of what they may use in a month. */
+    @Test fun relayForEverybody() {
+        val month = java.time.YearMonth.now(java.time.ZoneOffset.UTC)
+        fun phone(usedGb: Int): Phone {
+            val port = freePort()
+            val file = File.createTempFile("relay", ".json").apply { deleteOnExit(); writeText("""{"month":"$month","monthBytes":${usedGb}000000000}""") }
+            startServer(port, "SF_RELAY_OPEN" to "true", "SF_RELAY_MONTHLY_GB" to "1000", "SF_STATE_FILE" to file.path,
+                "SF_RELAY_KEYS" to "a-relay-key-for-tests", "SF_RELAY_PUBLIC_IP" to "203.0.113.5")
+            return Phone(Role.BABY).also { p ->
+                onThread { p.signaling.add("p", key, "ws://127.0.0.1:$port", null); p.signaling.add("owner", PairKeys(ByteArray(32)), "ws://127.0.0.1:$port", "a-relay-key-for-tests") }
+                eventually("answer") { onThread { p.signaling.relayOffered("p") != null && p.signaling.relayOffered("owner") != null } }
+            }
+        }
+        for ((used, limit) in listOf(0 to 1000, 950 to 0, 1000 to null)) phone(used).signaling.let { s ->
+            onThread {
+                assertEquals("$used GB", limit != null, s.hasRelay("p"))
+                assertEquals("$used GB", limit == null, s.relayPaused("p"))
+                assertEquals("$used GB", limit, s.videoLimit("p", null))
+                assertFalse(s.keyAccepted("p"))
+                // The owner has no limits.
+                assertTrue("$used GB", s.keyAccepted("owner") && !s.relayPaused("owner"))
+                assertEquals(null, s.videoLimit("owner", "turn:203.0.113.5:3478?transport=udp"))
+            }
+        }
+    }
+
     @Test fun lanAndServerTogetherDeliverOnce() {
         val port = freePort()
         startServer(port)

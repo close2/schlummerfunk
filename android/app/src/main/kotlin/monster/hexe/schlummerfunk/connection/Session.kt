@@ -61,7 +61,7 @@ class Session(
         fun onFileData(session: Session, data: ByteArray) {}
     }
 
-    data class Stats(val audioPackets: Long, val route: Route, val rttMs: Int?, val lost: Long)
+    data class Stats(val audioPackets: Long, val route: Route, val rttMs: Int?, val lost: Long, val relayUrl: String?)
 
     private val pc: PeerConnection = checkNotNull(rtc.factory.createPeerConnection(Rtc.configuration(servers), this)
         ?: rtc.factory.createPeerConnection(Rtc.configuration(emptyList()), this)) { "no peer connection" }
@@ -232,6 +232,14 @@ class Session(
         }, SessionDescription(SessionDescription.Type.ANSWER, signal.sdp ?: return))
     }
 
+    /** In kbit/s. The relay lets no more through. Null: no limit. */
+    var videoLimit: Int? = null
+        set(value) {
+            if (field == value) return
+            field = value
+            if (!closed) limitBandwidth()
+        }
+
     /** Sound goes first when the network is weak. */
     private fun limitBandwidth() {
         audioSender?.let { s ->
@@ -241,7 +249,11 @@ class Session(
         }
         videoSender?.let { s ->
             val p = s.parameters
-            p.encodings.forEach { it.maxBitrateBps = 1_000_000; it.bitratePriority = 0.5; it.networkPriority = 0 }
+            val kbps = (videoLimit ?: MAX_VIDEO).coerceIn(MIN_VIDEO, MAX_VIDEO)
+            p.encodings.forEach {
+                it.maxBitrateBps = kbps * 1000; it.bitratePriority = 0.5; it.networkPriority = 0
+                it.scaleResolutionDownBy = if (kbps < 500) 2.0 else 1.0 // a small sharp picture is better than a large blurred one
+            }
             s.parameters = p
         }
     }
@@ -339,7 +351,8 @@ class Session(
             else -> Route.DIRECT
         }
         return Stats(number(audio?.members?.get("packetsReceived")), route,
-            (pair?.members?.get("currentRoundTripTime") as? Number)?.let { (it.toDouble() * 1000).toInt() }, number(audio?.members?.get("packetsLost")))
+            (pair?.members?.get("currentRoundTripTime") as? Number)?.let { (it.toDouble() * 1000).toInt() }, number(audio?.members?.get("packetsLost")),
+            local?.get("url") as? String)
     }
 
     private fun isLocal(ip: String?): Boolean {
@@ -384,4 +397,10 @@ class Session(
     override fun onRemoveStream(stream: MediaStream?) {}
     override fun onDataChannel(channel: DataChannel?) {}
     override fun onRenegotiationNeeded() {}
+
+    private companion object {
+        // kbit/s
+        const val MAX_VIDEO = 1000
+        const val MIN_VIDEO = 100
+    }
 }

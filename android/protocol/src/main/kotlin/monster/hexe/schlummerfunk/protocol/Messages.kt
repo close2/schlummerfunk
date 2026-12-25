@@ -72,6 +72,8 @@ data class Live(
     val oth: Boolean? = null,
     /** Of a level: while a soothing sound plays, only something louder than this is the baby. */
     val flr: Float? = null,
+    /** Of a heartbeat: the relay limits the picture to this many kbit/s. 0: it carries only sound at the moment. */
+    val lim: Int? = null,
 ) {
     companion object {
         const val HEARTBEAT = "hb"
@@ -157,6 +159,8 @@ data class Frame(
     val relay: Boolean? = null,
     val ttl: Int? = null,
     val others: List<String>? = null,
+    /** What each phone may send through a relay that is open for everybody, in kbit/s. 0: only sound. Missing: no limit. */
+    val video: Int? = null,
 ) {
     fun encode(): String = Wire.json.encodeToString(serializer(), this)
 

@@ -39,11 +39,14 @@ class Signaling(
         const val MAX_SERVERS = 3
     }
 
+    /** [video]: see [Frame.video]. */
+    private data class Ice(val servers: List<IceServer>, val relay: Boolean, val video: Int?)
+
     private data class ServerId(val url: String, val relayKey: String?)
 
     private val peers = LinkedHashMap<String, Peer>()
     private val servers = HashMap<ServerId, ServerClient>()
-    private val ice = HashMap<ServerClient, Pair<List<IceServer>, Boolean>>()
+    private val ice = HashMap<ServerClient, Ice>()
     private val others = HashMap(known)
     private var lanServer: LanServer? = null
     private var discovered: Set<InetSocketAddress> = emptySet()
@@ -193,10 +196,19 @@ class Signaling(
     private fun clients(id: String) = peers[id]?.let(::clients).orEmpty()
 
     /** Of all servers, so that a connection can also change to another relay. */
-    fun iceServers(id: String): List<IceServer> = clients(id).flatMap { ice[it]?.first.orEmpty() }.distinct()
+    fun iceServers(id: String): List<IceServer> = clients(id).flatMap { ice[it]?.servers.orEmpty() }.distinct()
     /** Null until a server has answered. */
-    fun relayOffered(id: String): Boolean? = clients(id).mapNotNull { ice[it]?.second }.ifEmpty { null }?.any { it }
+    fun relayOffered(id: String): Boolean? = clients(id).mapNotNull { ice[it]?.relay }.ifEmpty { null }?.any { it }
     fun hasRelay(id: String): Boolean = relayOffered(id) == true
+    /** The relay is not just open for everybody. */
+    fun keyAccepted(id: String): Boolean = clients(id).any { ice[it]?.run { relay && video == null } == true }
+    /** There is a relay for everybody, but it has nothing left at the moment. */
+    fun relayPaused(id: String): Boolean = !hasRelay(id) && clients(id).any { ice[it]?.video != null }
+    /** What the relay at [relayUrl] lets through for the picture, see [Frame.video]. If it is not known which one: the least of all. */
+    fun videoLimit(id: String, relayUrl: String?): Int? {
+        val relays = clients(id).mapNotNull { ice[it] }.filter { it.relay }
+        return relays.filter { i -> i.servers.any { relayUrl != null && relayUrl in it.urls } }.ifEmpty { relays }.mapNotNull { it.video }.minOrNull()
+    }
     fun serverConnected(id: String): Boolean = clients(id).any { it.connected }
 
     private fun deliver(id: String, signal: Signal) {
@@ -220,8 +232,13 @@ class Signaling(
         deliver(peer.id, peer.keys.open(data, role.other, topic) ?: return)
     }
 
-    override fun onIceServers(client: ServerClient, servers: List<IceServer>, relay: Boolean) {
-        ice[client] = servers to relay
+    override fun onIceServers(client: ServerClient, servers: List<IceServer>, relay: Boolean, video: Int?) {
+        ice[client] = Ice(servers, relay, video)
+        listener.onStateChanged()
+    }
+
+    override fun onVideoLimit(client: ServerClient, video: Int) {
+        ice[client] = ice[client]?.copy(video = video) ?: return
         listener.onStateChanged()
     }
 

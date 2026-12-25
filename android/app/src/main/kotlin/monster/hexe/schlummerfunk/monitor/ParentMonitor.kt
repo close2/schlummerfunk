@@ -757,7 +757,7 @@ class ParentMonitor(
             val now = SystemClock.elapsedRealtime()
             return BabyState(id, name, health, if (watchedUntil > 0) ((now - watchedUntil) / 1000).toInt() else 0, route,
                 if (talkTrack != null) voiceLevel else level, talkTrack == null && gate.open, quietSince, lastNoise, sounds.toList(),
-                latest.bat, latest.chg, micOk, stopped, outdated, videoAllowed, latest.video == true, videoWidth, videoHeight,
+                latest.bat, latest.chg, micOk, stopped, outdated, videoAllowed, latest.video == true, videoWidth, videoHeight, latest.lim,
                 latest.sound == true, hasFile, stored, soundFailed, sending, pair?.symbol.orEmpty(), pair?.photo.orEmpty(), loud, gaps, alarmAt, talkTrack != null)
         }
     }

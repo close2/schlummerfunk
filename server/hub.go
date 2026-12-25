@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
@@ -42,6 +43,7 @@ type message struct {
 	Servers  []iceServer `json:"servers,omitempty"`
 	Relay    *bool       `json:"relay,omitempty"`
 	TTL      int         `json:"ttl,omitempty"`
+	Video    *int        `json:"video,omitempty"` // kbit/s that each phone may send through the relay, absent: no limit
 	Others   []string    `json:"others,omitempty"`
 }
 
@@ -57,6 +59,10 @@ type client struct {
 	cancel context.CancelFunc
 	topics map[string]int
 	queued atomic.Int64 // bytes
+
+	id        string // in the relay credentials, says nothing about the phone
+	openRelay bool   // uses the relay without a key; guarded by Hub.mu
+	level     int32  // what it was told; guarded by Hub.mu
 }
 
 // deliver never blocks: a client that does not read is disconnected and will reconnect.
@@ -75,10 +81,12 @@ func (c *client) deliver(m message) {
 // Hub connects the two roles of a topic. It only sees encrypted messages and stores nothing.
 type Hub struct {
 	cfg *Config
-	ice func(relay bool) ([]iceServer, int)
+	ice func(user string) ([]iceServer, int)
 
 	mu       sync.Mutex
 	topics   map[string]*[2]*client // index: 0 baby, 1 parent
+	clients  map[*client]bool
+	level    int32 // of the relay for phones without a key
 	perIP    map[netip.Prefix]int
 	guesses  map[netip.Prefix]*rate.Limiter
 	conns    int
@@ -86,9 +94,53 @@ type Hub struct {
 	rejected atomic.Uint64
 }
 
-func NewHub(cfg *Config, ice func(bool) ([]iceServer, int)) *Hub {
-	return &Hub{cfg: cfg, ice: ice, topics: map[string]*[2]*client{},
+func NewHub(cfg *Config, ice func(string) ([]iceServer, int)) *Hub {
+	return &Hub{cfg: cfg, ice: ice, topics: map[string]*[2]*client{}, clients: map[*client]bool{},
 		perIP: map[netip.Prefix]int{}, guesses: map[netip.Prefix]*rate.Limiter{}}
+}
+
+// relayMessage tells a phone without a key what the relay can do for it now.
+func relayMessage(level int32) message {
+	return message{T: "relay", Relay: ptr(level < levelOff), Video: ptr(videoRates[level])}
+}
+
+// RelayLevel tells phones without a key about changes. usedUp are those that had enough for today.
+func (h *Hub) RelayLevel(level int32, usedUp map[string]bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.level = level
+	for c := range h.clients {
+		own := level
+		if usedUp[c.id] {
+			own = max(own, levelSound)
+		}
+		if c.openRelay && own != c.level {
+			c.level = own
+			c.deliver(relayMessage(own))
+		}
+	}
+}
+
+// relayAccess answers a phone that asks for the relay.
+func (h *Hub) relayAccess(c *client, key string, ip netip.Prefix) (m message, code string) {
+	allowed, code := h.relayAllowed(key, ip)
+	user := ""
+	m = message{T: "ice"}
+	h.mu.Lock()
+	c.openRelay = !allowed && h.cfg.RelayOpen
+	if allowed {
+		user = "key"
+	} else if c.openRelay {
+		c.level = max(h.level, min(c.level, levelSound))
+		if c.level < levelOff {
+			user = openPrefix + c.id
+		}
+		m.Video = ptr(videoRates[c.level])
+	}
+	h.mu.Unlock()
+	m.Servers, m.TTL = h.ice(user)
+	m.Relay = ptr(user != "")
+	return m, code
 }
 
 func ptr[T any](v T) *T { return &v }
@@ -163,7 +215,7 @@ func (h *Hub) forward(c *client, m message) (code string) {
 // relayAllowed checks the key in constant time. Wrong keys are counted per address; the caller disconnects
 // clients that are "rate-limited", which together with the length of the keys makes guessing hopeless.
 func (h *Hub) relayAllowed(key string, ip netip.Prefix) (ok bool, code string) {
-	if key == "" || !h.cfg.RelayEnabled() {
+	if key == "" || len(h.cfg.RelayKeys) == 0 && !h.cfg.RelayOpen {
 		return false, ""
 	}
 	given := sha256.Sum256([]byte(key))
@@ -191,7 +243,7 @@ func (h *Hub) relayAllowed(key string, ip netip.Prefix) (ok bool, code string) {
 	return false, "bad-relay-key"
 }
 
-func (h *Hub) admit(ip netip.Prefix) bool {
+func (h *Hub) admit(c *client, ip netip.Prefix) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.conns >= h.cfg.MaxConnections || h.perIP[ip] >= h.cfg.MaxConnectionsPerIP {
@@ -199,6 +251,7 @@ func (h *Hub) admit(ip netip.Prefix) bool {
 		return false
 	}
 	h.conns++
+	h.clients[c] = true
 	h.perIP[ip]++
 	return true
 }
@@ -210,6 +263,7 @@ func (h *Hub) drop(c *client, ip netip.Prefix) {
 		h.leaveLocked(c, topic)
 	}
 	h.conns--
+	delete(h.clients, c)
 	if h.perIP[ip]--; h.perIP[ip] <= 0 {
 		delete(h.perIP, ip)
 	}
@@ -247,23 +301,18 @@ func (h *Hub) clientPrefix(r *http.Request) netip.Prefix {
 			}
 		}
 	}
-	bits := 32
-	if addr.Is6() {
-		bits = 64
-	}
-	p, _ := addr.WithZone("").Prefix(bits)
-	return p
+	return limitPrefix(addr)
 }
 
 func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ip := h.clientPrefix(r)
-	if !h.admit(ip) {
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	c := &client{send: make(chan message, sendQueue), cancel: cancel, topics: map[string]int{}, id: rand.Text()}
+	if !h.admit(c, ip) {
 		http.Error(w, "too many connections", http.StatusTooManyRequests)
 		return
 	}
-	ctx, cancel := context.WithCancel(r.Context())
-	defer cancel()
-	c := &client{send: make(chan message, sendQueue), cancel: cancel, topics: map[string]int{}}
 	defer h.drop(c, ip)
 
 	ws, err := websocket.Accept(w, r, nil)
@@ -327,10 +376,9 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			case "msg":
 				code = h.forward(c, m)
 			case "ice":
-				var relay bool
-				relay, code = h.relayAllowed(m.RelayKey, ip)
-				servers, ttl := h.ice(relay)
-				c.deliver(message{T: "ice", Servers: servers, Relay: ptr(relay), TTL: ttl})
+				var answer message
+				answer, code = h.relayAccess(c, m.RelayKey, ip)
+				c.deliver(answer)
 				if code == "rate-limited" {
 					if wrongKeys++; wrongKeys > 3 {
 						ws.Close(websocket.StatusPolicyViolation, "rate-limited")

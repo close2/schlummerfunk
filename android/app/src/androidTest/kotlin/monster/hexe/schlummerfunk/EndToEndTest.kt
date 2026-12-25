@@ -197,6 +197,7 @@ class EndToEndTest {
         Rtc.parentVoice = null
         Rtc.babyVoice = null
         Rtc.onlyRelay = false
+        Rtc.videoLimit = null
         client.send(Command.Stop)
         eventually("service stops") { !client.state.value.running }
         phones.forEach { it.stop(); it.on { it.signaling.close() }; it.scope.cancel(); it.thread.quitSafely() }
@@ -406,11 +407,44 @@ class EndToEndTest {
         eventually("video allowed") { seen().videoAllowed }
         parent.on { (parent.monitor as ParentMonitor).setWant("p", Want(video = true)) }
         eventually("picture arrives") { seen().videoWidth > 0 }
+
+        // The relay is busy: a smaller picture, then none, then all again.
+        eventually("large picture") { maxOf(seen().videoWidth, seen().videoHeight) > 640 }
+        Rtc.videoLimit = 300
+        eventually("small picture") { seen().videoLimit == 300 && seen().videoOn && maxOf(seen().videoWidth, seen().videoHeight) in 1..640 }
+        Rtc.videoLimit = 0
+        eventually("no picture") { seen().videoLimit == 0 && !seen().videoOn }
+        assertEquals(LinkHealth.OK, seen().health)
+        Rtc.videoLimit = null
+        eventually("large picture again") { seen().videoLimit == null && seen().videoOn && maxOf(seen().videoWidth, seen().videoHeight) > 640 }
         parent.on { (parent.monitor as ParentMonitor).setWant("p", Want()) }
 
         val stable = SystemClock.elapsedRealtime() + 20_000
         while (SystemClock.elapsedRealtime() < stable) {
             assertTrue("stays connected: ${seen()}", seen().health == LinkHealth.OK && seen().route == Route.RELAY)
+            Thread.sleep(250)
+        }
+    }
+
+    /** Nobody enters a key, and the relay has not much left for this month: the sound must work, and the parents see why there is no picture. */
+    @Test fun relayForEverybodyCarriesSound() {
+        relayServer()
+        val server = "ws://127.0.0.1:8082"
+        Rtc.onlyRelay = true
+        MonitorService.cameraReady = true
+        val baby = Phone(Role.BABY, "baby")
+        val parent = Phone(Role.PARENT, "parent")
+        val key = Crypto.randomBytes(32).toBase64()
+        baby.start(StoredPair("p", "Parent", Role.BABY, key, server))
+        parent.start(StoredPair("p", "Baby", Role.PARENT, key, server))
+        fun seen() = parent.state().babies.single()
+        eventually("connected through the relay") { seen().health == LinkHealth.OK && seen().route == Route.RELAY }
+        eventually("video allowed") { seen().videoAllowed }
+        parent.on { (parent.monitor as ParentMonitor).setWant("p", Want(video = true)) }
+        eventually("only sound") { seen().videoLimit == 0 }
+        val stable = SystemClock.elapsedRealtime() + 15_000
+        while (SystemClock.elapsedRealtime() < stable) {
+            assertTrue("sound goes on: ${seen()}", seen().health == LinkHealth.OK && !seen().videoOn)
             Thread.sleep(250)
         }
     }

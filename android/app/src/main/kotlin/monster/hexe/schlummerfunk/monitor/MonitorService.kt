@@ -482,10 +482,11 @@ class MonitorService : Service(), Signaling.Listener {
             loaded = true, role = d.role, running = monitor != null, settings = d.settings,
             pairs = d.pairs.map { PairInfo(it.id, it.name, it.role, it.server, it.relayKey.isNotEmpty(), it.want, it.symbol, it.photo) },
             reached = notifier.results,
-            pairing = pairing?.state ?: pairingError, relayKeyRejected = relayKeyRejected && own.none { s?.hasRelay(it.id) == true },
+            pairing = pairing?.state ?: pairingError, relayKeyRejected = relayKeyRejected && own.none { s?.keyAccepted(it.id) == true },
             serverConnected = if (s != null && monitor != null) own
                 .takeIf { it.isNotEmpty() }?.all { s.serverConnected(it.id) } else null,
             relayAvailable = own.any { s?.hasRelay(it.id) == true },
+            relayPaused = own.any { s?.relayPaused(it.id) == true },
             relayMissing = !relayKeyRejected && own.any { it.relayKey.isNotEmpty() && s?.relayOffered(it.id) == false },
         )
         return monitor?.fill(base) ?: base

@@ -54,6 +54,12 @@ func metrics(hub *Hub, ice *IceService) http.Handler {
 		fmt.Fprintf(w, "# TYPE schlummerfunk_rejected_connections_total counter\nschlummerfunk_rejected_connections_total %d\n", hub.rejected.Load())
 		fmt.Fprintf(w, "# TYPE schlummerfunk_relay_allocations gauge\nschlummerfunk_relay_allocations %d\n", ice.allocs.Load())
 		fmt.Fprintf(w, "# TYPE schlummerfunk_relay_errors_total counter\nschlummerfunk_relay_errors_total %d\n", ice.errors.Load())
+		use := ice.limits.used()
+		fmt.Fprintf(w, "# TYPE schlummerfunk_relay_bytes_total counter\nschlummerfunk_relay_bytes_total %d\n", ice.limits.sent.Load())
+		fmt.Fprintf(w, "# TYPE schlummerfunk_relay_month_bytes gauge\nschlummerfunk_relay_month_bytes %d\n", use.MonthBytes)
+		fmt.Fprintf(w, "# TYPE schlummerfunk_relay_day_bytes gauge\nschlummerfunk_relay_day_bytes %d\n", use.DayBytes)
+		fmt.Fprintf(w, "# TYPE schlummerfunk_relay_dropped_packets_total counter\nschlummerfunk_relay_dropped_packets_total %d\n", ice.limits.dropped.Load())
+		fmt.Fprintf(w, "# HELP schlummerfunk_relay_level For phones without a key: 0 full, 1 small picture, 2 sound only, 3 off.\n# TYPE schlummerfunk_relay_level gauge\nschlummerfunk_relay_level %d\n", ice.limits.level.Load())
 	})
 	return mux
 }
@@ -76,6 +82,7 @@ func run(checkOnly bool) error {
 	}
 	defer ice.Close()
 	hub := NewHub(cfg, ice.Servers)
+	go ice.Watch(ctx, hub)
 
 	errs := make(chan error, 2)
 	serve := func(addr string, h http.Handler) *http.Server {
@@ -93,7 +100,7 @@ func run(checkOnly bool) error {
 	if cfg.MetricsListen != "" {
 		defer serve(cfg.MetricsListen, metrics(hub, ice)).Close()
 	}
-	slog.Info("started", "version", version, "listen", cfg.Listen, "stun", cfg.StunListen, "relay", cfg.RelayEnabled())
+	slog.Info("started", "version", version, "listen", cfg.Listen, "stun", cfg.StunListen, "relay", cfg.RelayEnabled(), "relay_open", cfg.RelayOpen)
 
 	select {
 	case err := <-errs:

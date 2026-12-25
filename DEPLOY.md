@@ -5,7 +5,8 @@ How it is packaged (container, LXC, VM, plain service) is your decision.
 
 ## What it is
 
-One static Go binary. No database, no files, no state: there is nothing to back up and nothing to migrate.
+One static Go binary. No database, nothing to back up and nothing to migrate. Only a relay with a monthly limit has a state:
+one small file with the amount used so far.
 
 It does three things:
 
@@ -13,7 +14,7 @@ It does three things:
 |---|---|---|
 | **Signaling** (required): two phones find each other | everybody, rate limited | HTTP/WebSocket behind your TLS proxy |
 | **STUN** (strongly recommended): phones learn their public address | everybody | UDP 3478, direct |
-| **Relay / TURN** (optional): forwards traffic when no direct connection is possible | only with a relay key | UDP+TCP 3478, a UDP port range, optionally TLS 5349, direct |
+| **Relay / TURN** (optional): forwards traffic when no direct connection is possible | with a relay key, or [everybody](#a-relay-for-everybody) within limits | UDP+TCP 3478, optionally TLS 5349, direct |
 
 All content is end-to-end encrypted between the phones. The server never sees audio, video or keys.
 
@@ -46,10 +47,10 @@ It needs Go 1.26 or newer to build, and only a Linux kernel to run (no libc, no 
 
 - **CPU and memory:** idle use is about 10 MB of RAM. 128 MB and a fraction of one core are plenty for private use.
   Up to 1 MB may be buffered per slow connection: for a public server allow 512 MB, or lower `SF_MAX_CONNECTIONS_PER_IP`.
-- **Disk:** only the binary (about 8 MB).
+- **Disk:** the binary (about 8 MB), and `SF_STATE_FILE` if the relay has a monthly limit.
 - **User:** an unprivileged user. No capabilities are needed, all default ports are above 1024.
-- **File system:** may be read-only.
-- **Outgoing connections:** none are needed, except relayed UDP traffic when the relay is on.
+- **File system:** may be read-only, except for the directory of `SF_STATE_FILE`.
+- **Outgoing connections:** none are needed.
 - **Bandwidth:** negligible without relay. With relay, each relayed parent phone costs about 50 kbit/s
   in *and* out for audio, plus up to about 1 Mbit/s each way while video is watched.
 - **Open files:** two per connected phone. Raise `ulimit -n` above `SF_MAX_CONNECTIONS` if you expect thousands.
@@ -63,7 +64,6 @@ Replace the host name if you do not use the default `schlummerfunk.hexe.monster`
 | TCP 443 → your TLS reverse proxy | TCP 8080 (`SF_LISTEN`) | signaling |
 | **UDP 3478** | UDP 3478 | STUN |
 | TCP 3478 | TCP 3478 | relay |
-| UDP 49160–49359 | the same UDP ports, **unchanged** | relay |
 | TCP 5349 | TCP 5349 (`SF_TLS_LISTEN`) | relay over TLS (optional) |
 
 - **DNS:** an `A` record, and an `AAAA` record if the host has working IPv6. The name must point to the address
@@ -72,8 +72,7 @@ Replace the host name if you do not use the default `schlummerfunk.hexe.monster`
 - **Source addresses:** STUN tells a phone its own public address, so UDP 3478 must arrive with the
   **original source address**. NAT that rewrites the source (SNAT, masquerading, Docker's userland proxy) breaks it.
   Plain port forwarding (DNAT) is fine. When in doubt, use the host network.
-- **Relay behind NAT:** set `SF_RELAY_PUBLIC_IP` to the public IPv4 address. Two phones that both use the relay
-  talk to each other through that address, so the server must be able to reach its own public address (NAT hairpinning).
+- **Relay behind NAT:** set `SF_RELAY_PUBLIC_IP` to the public IPv4 address. Nothing else is needed.
 - **Changing public IP:** the relay address is read at start. Restart the server when the address changes.
   Signaling and STUN are not affected.
 
@@ -124,16 +123,19 @@ Environment variables only. Every one has a default; an invalid value stops the 
 | `SF_MAX_CONNECTIONS` | `5000` | all WebSocket connections |
 | `SF_MAX_CONNECTIONS_PER_IP` | `32` | per IPv4 address or IPv6 /64 |
 
-Relay, off unless at least one key is set:
+Relay, off unless at least one key is set or `SF_RELAY_OPEN=true`:
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `SF_RELAY_KEYS` | none | access keys, separated by commas, at least 16 characters each. Use random ones, e.g. from `openssl rand -hex 16`. **Secret** |
 | `SF_RELAY_KEYS_FILE` | none | the same from a file, one key per line. Preferred for secrets |
-| `SF_RELAY_PUBLIC_IP` | none | public IPv4 address, **required** with keys |
+| `SF_RELAY_PUBLIC_IP` | none | public IPv4 address, **required** for the relay |
 | `SF_RELAY_HOST` | the address in `SF_RELAY_PUBLIC_IP` | name or address that phones use for the relay. Only needed if you prefer a name; it must lead **directly** to this server, not to a proxy like Cloudflare |
-| `SF_RELAY_BIND_IP` | `0.0.0.0` | local address of the relay ports |
-| `SF_RELAY_PORT_MIN`, `SF_RELAY_PORT_MAX` | `49160`, `49359` | UDP range. One phone uses several ports, so keep at least 50 |
+| `SF_RELAY_OPEN` | `false` | `true`: phones without a key may use the relay too, within the limits below. See [A relay for everybody](#a-relay-for-everybody) |
+| `SF_RELAY_MONTHLY_GB` | none | what the relay may send in a calendar month (UTC), in units of 1000³ bytes. **Required** with `SF_RELAY_OPEN` |
+| `SF_STATE_FILE` | none | where the amount used so far is stored, e.g. `/var/lib/schlummerfunk/relay.json`. **Required** with a monthly limit. Must survive restarts and updates; the directory must be writable |
+| `SF_RELAY_MAX_MBIT` | `100` | what the relay may send per second before pictures get smaller. Below what the line and the processor can do |
+| `SF_RELAY_DAILY_GB_PER_IP` | `5` | after this amount in a day, an internet connection (IPv4 address or IPv6 /64) without a key gets only sound. `0`: no limit |
 | `SF_TLS_LISTEN` | off | e.g. `:5349`, relay over TLS for networks that block everything unusual |
 | `SF_TLS_PUBLIC_PORT` | `5349` | port as seen from the internet |
 | `SF_TLS_CERT`, `SF_TLS_KEY` | none | PEM files valid for `SF_RELAY_HOST`, or `SF_PUBLIC_HOST` if that is not set, readable by the service user. Renewals are picked up within a minute |
@@ -146,11 +148,49 @@ passes it on to the parent phones the next time they are connected. Pairing agai
 1. Create a key: `openssl rand -hex 16`.
 2. Set `SF_RELAY_KEYS_FILE` (or `SF_RELAY_KEYS`) and `SF_RELAY_PUBLIC_IP`. `SF_STUN_LISTEN` must not be `off`.
    `SF_STUN_HOST` may stay at an external server.
-3. Open UDP 3478, TCP 3478 and UDP 49160–49359 from the internet directly to this server, with unchanged port numbers.
+3. Open UDP 3478 and TCP 3478 from the internet directly to this server.
 4. Restart. The log line `started` must say `relay=true`.
+
+**Both** phones need access to the relay. The baby phone passes its key on to parent phones when they are connected, for example at home.
+
+Versions up to 0.1.10 needed the UDP ports 49160–49359 as well. Close them. `SF_RELAY_BIND_IP`, `SF_RELAY_PORT_MIN` and `SF_RELAY_PORT_MAX` have no effect any more.
 
 For the strictest networks, port 443 works best for the TLS relay. This needs a second public address, or a proxy
 that forwards raw TCP. Then set `SF_TLS_PUBLIC_PORT=443`. It is not needed for a normal setup.
+
+## A relay for everybody
+
+```sh
+SF_RELAY_OPEN=true
+SF_RELAY_PUBLIC_IP=198.51.100.7
+SF_RELAY_MONTHLY_GB=10000                          # the traffic you want to pay for, with some reserve
+SF_STATE_FILE=/var/lib/schlummerfunk/relay.json
+```
+
+The app contains no key: whatever is in an app that everybody can download is public. The server assumes that anybody may pretend to be the app,
+and makes that neither useful nor expensive:
+
+- **It leads nowhere.** The relay only passes data from one phone on this relay to another phone on this relay, never to an address on the internet.
+  So it is no proxy and cannot attack others.
+- **Sound goes first.** Each phone may send little more than sound needs, plus one picture. Sound and pictures are told apart by the size of the packets.
+- **When it is busy,** above 80 % of `SF_RELAY_MAX_MBIT`, pictures first get small and then stop. They return step by step after 5 minutes below 50 %.
+  Sound goes on, but above 100 % no new phones are accepted.
+- **The monthly amount is spread over the days.** What is left is divided by the days left. A day that uses its share gets small pictures,
+  at twice the share only sound, and at five times the share the relay is off until the next day (UTC). So one bad day cannot use up the month.
+- **At 90 % of the month** there is only sound, **at 100 % the relay is off** until the next month. Nothing can go beyond that except phones with a key.
+
+The app tells the parents when the relay stops the picture or is used up.
+
+Phones **with a key** have no limits and keep working when the relay is off for the others. Their traffic counts, so choose the monthly amount
+with that in mind.
+
+Only what the server **sends** is counted, with 50 bytes per packet for the headers. Some providers also charge for what it receives, which is
+about the same amount again: then set half. Signaling is not included and is negligible.
+
+With several servers every one counts for itself.
+
+Useful metrics: `schlummerfunk_relay_month_bytes`, `schlummerfunk_relay_day_bytes`, `schlummerfunk_relay_dropped_packets_total` and
+`schlummerfunk_relay_level` (0 full, 1 small picture, 2 only sound, 3 off). An alert at level 2 or above is worth having. Every change of the level is logged.
 
 ## Several servers
 
@@ -175,15 +215,15 @@ Only phones that cannot connect directly use the relay, never phones in the same
 - **Processor:** measured on an old server processor (EPYC 7301): about 300 listening phones or 100 video streams for each core.
   One process handles at most about 800 listening phones.
 - **Memory:** 40 MB for 1000 relayed connections, plus the buffers mentioned under Requirements.
-- **Ports:** both phones reserve ports as soon as they have a key, even if they end up with a direct connection. Plan 10 for each pair that is
-  connected at the same time, and widen `SF_RELAY_PORT_MIN` to `SF_RELAY_PORT_MAX` and the firewall accordingly. The default range is enough for about 20 pairs.
+- **Connections:** both phones reserve about 5 addresses each on the relay, even if they end up with a direct connection. They exist only in memory.
+  The server allows 20000.
 
 There are no limits per key: whoever has one can use the relay as much as they like. Give every family its own, so that you can remove it.
 
 ## Security notes
 
-- The relay refuses private, loopback, link-local and other special addresses. It can still send UDP to any
-  **public** address, including other services on your own public address. Block that in the firewall if it matters.
+- The relay only connects phones that use it with each other. It cannot reach any other address, neither in your network nor on the internet.
+- To limit the relay, the server keeps the addresses that use it in memory for the day. They are never stored or logged.
 - Relay credentials for phones are short-lived and are created with a random secret at every start.
 - Removing a key and restarting locks out everybody who used it.
 - The server logs starts, stops and errors to stderr. It never logs client addresses.

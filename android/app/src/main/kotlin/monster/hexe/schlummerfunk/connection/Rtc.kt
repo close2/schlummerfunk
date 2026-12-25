@@ -90,6 +90,8 @@ class Rtc(context: Context, role: Role, onPlayed: ((ByteArray, Int, Int) -> Unit
 
         /** For tests: no direct connection, as between two difficult networks. */
         @Volatile var onlyRelay = false
+        /** For tests: a busy relay, see [Session.videoLimit]. */
+        @Volatile var videoLimit: Int? = null
 
         /** No processing: no noise suppression that swallows breathing, no automatic gain that pumps up silence. */
         fun babyAudioConstraints() = MediaConstraints().apply {

@@ -20,7 +20,7 @@
 ## Connection
 
 LAN and server are tried at the same time. ICE picks the best path: local, IPv6, direct IPv4, a port opened
-on the router (opt-in), relay (needs the server owner's key). After a network change the session is repaired by an ICE restart, then rebuilt.
+on the router (opt-in), relay (with the server owner's key, or open for everybody within limits). After a network change the session is repaired by an ICE restart, then rebuilt.
 Retrying never stops; the longest pause is 15 seconds.
 
 ## Alarms on the parent phone

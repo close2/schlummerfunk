@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/tls"
 	"encoding/hex"
@@ -8,7 +9,6 @@ import (
 	"io"
 	"log/slog"
 	"net"
-	"net/netip"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -20,38 +20,13 @@ import (
 
 const credentialLifetime = 24 * time.Hour
 
-// blockedPrefixes are targets the relay refuses, so that it is no door into a private network.
-var blockedPrefixes = func() (out []netip.Prefix) {
-	for _, s := range []string{
-		"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12",
-		"192.0.0.0/24", "192.0.2.0/24", "192.88.99.0/24", "192.168.0.0/16", "198.18.0.0/15",
-		"198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/3",
-		"::/127", "64:ff9b::/96", "64:ff9b:1::/48", "2001::/32", "2002::/16", "fc00::/7", "fe80::/10", "ff00::/8",
-	} {
-		out = append(out, netip.MustParsePrefix(s))
-	}
-	return
-}()
-
-func peerAllowed(ip net.IP) bool {
-	a, ok := netip.AddrFromSlice(ip)
-	if !ok {
-		return false
-	}
-	a = a.Unmap()
-	for _, p := range blockedPrefixes {
-		if p.Contains(a) {
-			return false
-		}
-	}
-	return true
-}
-
-// IceService runs STUN for everybody and TURN for holders of a relay key.
+// IceService runs STUN for everybody and TURN for holders of a relay key, or for everybody.
 type IceService struct {
 	cfg    *Config
 	secret string // new for every start: phones ask for new credentials whenever they connect
 	server *turn.Server
+	relay  *relayNet
+	limits *Limits
 	allocs atomic.Int64
 	errors atomic.Uint64
 }
@@ -59,32 +34,42 @@ type IceService struct {
 func StartIce(cfg *Config) (*IceService, error) {
 	b := make([]byte, 32)
 	rand.Read(b)
-	s := &IceService{cfg: cfg, secret: hex.EncodeToString(b)}
+	limits, err := NewLimits(cfg, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	s := &IceService{cfg: cfg, secret: hex.EncodeToString(b), limits: limits, relay: newRelayNet(cfg.RelayPublicIP, limits)}
 	if cfg.StunListen == "off" {
 		return s, nil
 	}
 
-	var relay turn.RelayAddressGenerator = &turn.RelayAddressGeneratorPortRange{
-		RelayAddress: cfg.RelayPublicIP, Address: cfg.RelayBindIP,
-		MinPort: cfg.RelayPortMin, MaxPort: cfg.RelayPortMax, MaxRetries: 50,
-	}
+	var relay turn.RelayAddressGenerator = s.relay
 	if !cfg.RelayEnabled() {
 		relay = &turn.RelayAddressGeneratorNone{Address: "127.0.0.1"}
 	}
-	permit := func(_ net.Addr, ip net.IP) bool { return cfg.RelayEnabled() && cfg.PeerAllowed(ip) }
+	permit := func(_ net.Addr, ip net.IP) bool { return cfg.RelayEnabled() && ip.Equal(cfg.RelayPublicIP) }
 
 	lf := logging.NewDefaultLoggerFactory()
 	lf.Writer = io.Discard // its messages contain IP addresses
 	conf := turn.ServerConfig{
 		Realm: cfg.PublicHost, LoggerFactory: lf, StrictAddressFamily: true,
 		AuthHandler: turn.LongTermTURNRESTAuthHandler(s.secret, lf.NewLogger("auth")),
-		QuotaHandler: func(string, string, net.Addr) bool {
-			return s.allocs.Load() < int64(cfg.RelayPortMax-cfg.RelayPortMin)+1
+		QuotaHandler: func(user, _ string, src net.Addr) bool {
+			_, open := openUser(user)
+			return !open || limits.admit(addrPrefix(src))
 		},
 		EventHandler: turn.EventHandler{
-			OnAllocationCreated: func(_, _ net.Addr, _, _, _ string, _ net.Addr, _ int) { s.allocs.Add(1) },
-			OnAllocationDeleted: func(_, _ net.Addr, _, _, _ string) { s.allocs.Add(-1) },
-			OnAllocationError:   func(_, _ net.Addr, _, _ string) { s.errors.Add(1) },
+			OnAllocationCreated: func(src, _ net.Addr, _, _, _ string, relayed net.Addr, _ int) {
+				s.allocs.Add(1)
+				if c := s.relay.at(relayed); c != nil {
+					limits.opened(c, addrPrefix(src))
+				}
+			},
+			OnAllocationDeleted: func(src, _ net.Addr, _, _, _ string) {
+				s.allocs.Add(-1)
+				limits.closed(addrPrefix(src))
+			},
+			OnAllocationError: func(_, _ net.Addr, _, _ string) { s.errors.Add(1) },
 		},
 	}
 	if !cfg.RelayEnabled() {
@@ -138,16 +123,51 @@ func (s *IceService) Close() {
 	if s.server != nil {
 		s.server.Close()
 	}
+	s.limits.tick(time.Now())
+	s.limits.saveOrLog()
 }
 
-// Servers is what a phone gets as ICE configuration.
-func (s *IceService) Servers(relay bool) ([]iceServer, int) {
+// Watch keeps the limits up to date and tells phones about changes.
+func (s *IceService) Watch(ctx context.Context, hub *Hub) {
+	saved := time.Now()
+	t := time.NewTicker(tickEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-t.C:
+			s.limits.tick(now)
+			hub.RelayLevel(s.limits.level.Load(), s.usedUp())
+			if now.Sub(saved) >= saveEvery {
+				saved = now
+				s.limits.saveOrLog()
+			}
+		}
+	}
+}
+
+// usedUp lists the clients whose internet connection has used its daily amount.
+func (s *IceService) usedUp() map[string]bool {
+	out := map[string]bool{}
+	s.relay.mu.RLock()
+	defer s.relay.mu.RUnlock()
+	for _, c := range s.relay.conns {
+		if a := c.owner.Load(); c.open && a != nil && s.limits.usedUp(a) {
+			out[c.client] = true
+		}
+	}
+	return out
+}
+
+// Servers is what a phone gets as ICE configuration. user is empty for phones that may not use the relay.
+func (s *IceService) Servers(user string) ([]iceServer, int) {
 	if s.cfg.StunListen == "off" && s.cfg.StunHost == s.cfg.PublicHost {
 		return []iceServer{}, 0
 	}
 	out := []iceServer{{URLs: []string{"stun:" + net.JoinHostPort(s.cfg.StunHost, fmt.Sprint(s.cfg.StunPublicPort))}}}
-	if relay && s.cfg.RelayEnabled() {
-		user, pass, err := turn.GenerateLongTermTURNRESTCredentials(s.secret, "sf", credentialLifetime)
+	if user != "" && s.cfg.RelayEnabled() {
+		user, pass, err := turn.GenerateLongTermTURNRESTCredentials(s.secret, user, credentialLifetime)
 		if err != nil {
 			slog.Error("relay credentials", "err", err)
 			return out, 0

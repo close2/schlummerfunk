@@ -80,8 +80,9 @@ fun ServerLine(state: UiState) {
         false -> Small(stringResource(R.string.server_off), Warn)
         null -> {}
     }
+    if (state.relayPaused) Small(stringResource(R.string.relay_paused), Warn)
     if (state.relayKeyRejected) Small(stringResource(R.string.relay_rejected), Bad)
-    if (state.relayMissing) Small(stringResource(R.string.relay_missing), Warn)
+    if (state.relayMissing && !state.relayPaused) Small(stringResource(R.string.relay_missing), Warn)
 }
 
 @Composable
@@ -154,7 +155,8 @@ private fun BabyCard(baby: BabyState, settings: Settings, want: Want, client: Cl
         LinkHealth.WARNING -> R.string.health_warning
         LinkHealth.LOST -> R.string.health_lost
     })
-    if (want.video && connected && baby.videoAllowed) {
+    val limit = baby.videoLimit.takeIf { want.video && connected && baby.videoAllowed }
+    if (want.video && connected && baby.videoAllowed && limit != 0) {
         val ratio = if (baby.videoWidth > 0 && baby.videoHeight > 0) baby.videoWidth.toFloat() / baby.videoHeight else 16f / 9
         VideoView(client, baby.id, Modifier.fillMaxWidth().aspectRatio(ratio))
         LevelBar(baby.level, baby.noisy, threshold)
@@ -169,6 +171,7 @@ private fun BabyCard(baby: BabyState, settings: Settings, want: Want, client: Cl
         if (connected) Pill("$status · ${routeText(baby.route)}", color, R.drawable.ic_good)
         LastNoise(baby)
     }
+    if (limit != null && limit < 1000) Notice(R.drawable.ic_video, stringResource(if (limit == 0) R.string.video_paused else R.string.video_small), Warn)
     if (baby.outdated) Notice(R.drawable.ic_warning, stringResource(R.string.outdated), Bad)
     if (connected && baby.loud) Notice(R.drawable.ic_warning, if (baby.gaps.isEmpty()) stringResource(R.string.baby_loud) else stringResource(R.string.baby_gaps, gapsText(LocalContext.current, baby.gaps)), Warn)
     if (connected && baby.alarmAt > System.currentTimeMillis()) Notice(R.drawable.ic_history, stringResource(R.string.baby_clock, clock(baby.alarmAt)), Warn)

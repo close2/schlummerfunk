@@ -32,7 +32,10 @@ class ServerClient(
         fun onServerState(client: ServerClient, connected: Boolean)
         fun onPeer(client: ServerClient, topic: String, online: Boolean)
         fun onMessage(client: ServerClient, topic: String, data: String)
-        fun onIceServers(client: ServerClient, servers: List<IceServer>, relay: Boolean)
+        /** [video]: see [Frame.video]. */
+        fun onIceServers(client: ServerClient, servers: List<IceServer>, relay: Boolean, video: Int?)
+        /** The relay for everybody has another limit now. */
+        fun onVideoLimit(client: ServerClient, video: Int)
         fun onServerError(client: ServerClient, code: String)
         /** The operator has more servers, which can take over. */
         fun onOtherServers(client: ServerClient, urls: List<String>)
@@ -129,6 +132,7 @@ class ServerClient(
         try {
             var lastPing = 0L
             var nextIce = 0L
+            var relay: Boolean? = null
             var lastHeard = now()
             while (true) {
                 val next = select {
@@ -147,6 +151,8 @@ class ServerClient(
                         listener.onOtherServers(this, it.others.orEmpty())
                     } else {
                         // The relay credentials expire after a day. If the server was busy, ask earlier.
+                        if (it.t == "ice") relay = it.relay
+                        if (it.t == "relay" && it.relay != relay) nextIce = time // switched on or off
                         if (it.t == "ice") nextIce = time + if (relayKey != null && it.relay != true) ICE_RETRY else ICE_REFRESH
                         // One bad message must not end the connection for the whole night.
                         try { handle(it) } catch (e: RuntimeException) { listener.onServerError(this, "message ${it.t}: $e") }
@@ -173,7 +179,8 @@ class ServerClient(
         when (frame.t) {
             "peer" -> listener.onPeer(this, frame.topic ?: return, frame.online == true)
             "msg" -> listener.onMessage(this, frame.topic ?: return, frame.data ?: return)
-            "ice" -> listener.onIceServers(this, frame.servers.orEmpty(), frame.relay == true)
+            "ice" -> listener.onIceServers(this, frame.servers.orEmpty(), frame.relay == true, frame.video)
+            "relay" -> listener.onVideoLimit(this, frame.video ?: return)
             "error" -> listener.onServerError(this, frame.code ?: "unknown")
         }
     }

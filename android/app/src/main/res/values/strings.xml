@@ -137,6 +137,9 @@
     <string name="server_invalid">Must start with wss://</string>
     <string name="relay_key">Relay key</string>
     <string name="relay_key_invalid">At least 16 characters</string>
+    <string name="relay_paused">The free relay is used up for now. Phones that cannot connect directly do not find each other until it is available again.</string>
+    <string name="video_paused">The relay carries only sound at the moment. The picture comes back when there is room again.</string>
+    <string name="video_small">Smaller picture, because the relay is busy</string>
     <string name="relay_missing">This server offers no relay</string>
     <string name="relay_key_text">From the owner of the server. Optional. Best entered on the baby phone, which passes it on to the parent phones.</string>
     <string name="device_name">Name of this phone</string>
