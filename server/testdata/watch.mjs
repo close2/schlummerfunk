@@ -139,10 +139,9 @@ try {
     writeFileSync(join(pictures, 'code.txt'), await viewer.run(`document.querySelector('canvas').dataset.code`));
     await viewer.until('the baby phone is there, with a picture', state('watching'), 300);
     await viewer.until('its name', `/Mia/.test(document.body.innerText)`);
-    await viewer.until('sound level', `document.querySelector('.level i').style.width !== '0%'`);
-    await wait(3000);
     await viewer.picture('watch-picture');
-    assert.equal(await viewer.run(state('watching')), true);
+    await wait(14000); // the test on the phone takes 20 seconds
+    await viewer.until('still there', state('watching'), 30);
     assert.deepEqual(viewer.errors, []);
   } else {
   const phone = await page(origin + '/watch/style.css');

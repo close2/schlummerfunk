@@ -89,8 +89,9 @@ class Camera(context: Context, egl: EglBase.Context, private val source: VideoSo
         onFailed()
     }
 
-    /** Sensors are 4:3. A wider picture only loses its upper and lower edge, where the child's head or feet may be. */
-    private fun distance(s: Size) = abs(s.width - WIDTH) + abs(s.height - HEIGHT) + if (abs(s.width * 3 - s.height * 4) > s.height / 10) 1000 else 0
+    /** Sensors are 4:3. A wider picture only loses its upper and lower edge, where the child's head or feet may be.
+     *  But if the camera offers only tiny pictures in 4:3, a wide one is better. */
+    private fun distance(s: Size) = abs(s.width - WIDTH) + abs(s.height - HEIGHT) + if (abs(s.width * 3 - s.height * 4) > s.height / 10) 300 else 0
 
     @SuppressLint("MissingPermission")
     private fun start(cfg: CameraConfig) {

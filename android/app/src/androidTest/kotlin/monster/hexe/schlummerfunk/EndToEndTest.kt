@@ -588,6 +588,7 @@ class EndToEndTest {
         eventually("dark") { baby.state().light == 0 }
 
         fun rings() = parent.state().run { ringing && problems.any { it.reason == AlarmReason.NOISE } }
+        parent.set { it.copy(noiseAlert = true) }
         parent.on { monitor(parent).pause("p", true) }
         eventually("pause") { parent.state().babies.single().pausedLatest > 0 }
         val room = Rtc.babyVoice
@@ -620,8 +621,9 @@ class EndToEndTest {
         client.send(Command.EndPairing)
         tap(R.string.start)
         eventually("the browser watches", 60) { client.state.value.listeners.singleOrNull()?.run { viewer && watching } == true }
-        SystemClock.sleep(15_000)
-        assertTrue("and stays", client.state.value.listeners.singleOrNull()?.watching == true)
+        // The microphone of an emulator often delivers only zeros. Then the baby phone starts its audio again, and the browser must come back.
+        SystemClock.sleep(20_000)
+        eventually("it still does", 30) { client.state.value.listeners.singleOrNull()?.watching == true }
         screenshot("9-browser")
     }
 

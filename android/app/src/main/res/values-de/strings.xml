@@ -97,7 +97,7 @@
     <string name="sound_minutes">%1$d min</string>
     <string name="sound_endless">endlos</string>
     <string name="play">Abspielen</string>
-    <string name="baby_nobody">Noch niemand verbunden</string>
+    <string name="baby_nobody">Kein Elternhandy ist verbunden</string>
     <string name="watching">sieht zu</string>
     <string name="speaks">spricht</string>
     <string name="camera_on">Die Kamera ist an</string>

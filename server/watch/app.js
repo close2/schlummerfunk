@@ -275,6 +275,7 @@ class Watch {
     const live = this.live = pc.createDataChannel('live', { negotiated: true, id: 0, ordered: false, maxRetransmits: 0 });
     const ctl = this.ctl = pc.createDataChannel('ctl', { negotiated: true, id: 1 });
     pc.createDataChannel('file', { negotiated: true, id: 2 });
+    live.onclose = () => { if (this.pc === pc) this.restart(); }; // the baby phone has started its audio again
     live.onmessage = e => {
       const m = JSON.parse(e.data);
       this.heardAt = Date.now();
