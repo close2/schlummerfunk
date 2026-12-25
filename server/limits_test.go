@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"net"
 	"net/netip"
 	"os"
@@ -120,9 +121,9 @@ func TestLoad(t *testing.T) {
 	if l.admit(netip.MustParsePrefix("198.51.100.1/32")) {
 		t.Fatal("no room")
 	}
-	run(10, calmAfter+2*tickEvery)
+	run(10, l.conf.CalmAfter+2*tickEvery)
 	l.want(t, levelLow)
-	run(10, calmAfter)
+	run(10, l.conf.CalmAfter)
 	l.want(t, levelFull)
 	if !l.admit(netip.MustParsePrefix("198.51.100.1/32")) {
 		t.Fatal("there is room again")
@@ -186,7 +187,7 @@ func TestDailyAmountPerAddress(t *testing.T) {
 func TestAllocationsPerAddress(t *testing.T) {
 	l := newLimits(t, openEnv(t), start)
 	ip := netip.MustParsePrefix("198.51.100.1/32")
-	for range addressAllocs {
+	for range l.conf.AllocationsPerAddress {
 		if !l.admit(ip) {
 			t.Fatal("too early")
 		}
@@ -280,4 +281,52 @@ func TestNoMonthlyAmount(t *testing.T) {
 	l.sent.Add(140e6 / 8 * 20)
 	l.tick(now)
 	l.want(t, levelLow)
+}
+
+func TestOwnThresholds(t *testing.T) {
+	env := openEnv(t)
+	for k, v := range map[string]string{"DAY_LOW_PERCENT": "150", "DAY_SOUND_PERCENT": "160", "DAY_OFF_PERCENT": "170", "MONTH_SOUND_PERCENT": "50",
+		"VIDEO_KBIT": "800", "VIDEO_LOW_KBIT": "200", "SMALL_PACKET": "200", "ALLOCATIONS_PER_IP": "10", "MAX_ALLOCATIONS": "11",
+		"BUSY_PERCENT": "30", "CALM_PERCENT": "20", "FULL_PERCENT": "40", "STEP_SECONDS": "5", "CALM_SECONDS": "10"} {
+		env["SF_RELAY_"+k] = v
+	}
+	l := newLimits(t, env, start)
+	now := start
+	run := func(mbit int64, seconds int64) {
+		now = now.Add(time.Duration(seconds) * time.Second)
+		l.sent.Add(mbit * 1e6 / 8 * seconds)
+		l.tick(now)
+	}
+	run(35, 5)
+	l.want(t, levelLow)
+	if l.busy.Load() {
+		t.Fatal("not full yet")
+	}
+	run(45, 5)
+	l.want(t, levelSound)
+	if !l.busy.Load() {
+		t.Fatal("full")
+	}
+	run(1, 10)
+	l.want(t, levelLow)
+	run(1, 10)
+	l.want(t, levelFull)
+	for _, step := range []struct {
+		gb    int64
+		level int32
+	}{{14, levelFull}, {1, levelLow}, {1, levelSound}, {1, levelOff}} { // the share is 10 GB
+		l.sent.Add(step.gb * 1e9)
+		l.lastTick = now.Add(-24 * time.Hour)
+		l.tick(now)
+		l.want(t, step.level)
+	}
+	if l.conf.Video(levelFull) != 800 || l.conf.Video(levelLow) != 200 || l.conf.Video(levelSound) != 0 {
+		t.Fatal("video")
+	}
+	for name, value := range map[string]string{"CALM_PERCENT": "31", "DAY_OFF_PERCENT": "155", "VIDEO_LOW_KBIT": "900"} {
+		bad := map[string]string{"SF_RELAY_" + name: value}
+		if _, err := LoadConfig(func(k string) string { return cmp.Or(bad[k], env[k]) }); err == nil {
+			t.Errorf("%s=%s must be refused", name, value)
+		}
+	}
 }

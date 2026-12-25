@@ -193,6 +193,31 @@ and makes that neither useful nor expensive:
   at twice the share only sound, and at five times the share the relay is off until the next day (UTC). So one bad day cannot use up the month.
 - **At 90 % of the month** there is only sound, **at 100 % the relay is off** until the next month. Nothing can go beyond that except phones with a key.
 
+All these thresholds are defaults and can be changed. Except for the last one they never affect phones with a key.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `SF_RELAY_BUSY_PERCENT` | `80` | of `SF_RELAY_MAX_MBIT`: above it, pictures get small, then stop |
+| `SF_RELAY_FULL_PERCENT` | `100` | above it, no new phones are accepted |
+| `SF_RELAY_CALM_PERCENT` | `50` | below it, pictures return step by step |
+| `SF_RELAY_STEP_SECONDS` | `15` | time between two steps down |
+| `SF_RELAY_CALM_SECONDS` | `300` | how long it must be calm before each step up |
+| `SF_RELAY_MONTH_SOUND_PERCENT` | `90` | of `SF_RELAY_MONTHLY_GB`: above it, only sound. At 100 % the relay is always off |
+| `SF_RELAY_DAY_LOW_PERCENT` | `100` | of the share of a day: above it, small pictures |
+| `SF_RELAY_DAY_SOUND_PERCENT` | `200` | the same for only sound |
+| `SF_RELAY_DAY_OFF_PERCENT` | `500` | the same for off |
+| `SF_RELAY_VIDEO_KBIT` | `1000` | size of a normal picture. The app never uses more than 1000, and tells the parents if it is less. The server lets twice as much through before it drops packets |
+| `SF_RELAY_VIDEO_LOW_KBIT` | `300` | size of a small picture. Here the server lets 1.5 times as much through |
+| `SF_RELAY_SOUND_KBIT` | `256` | small packets of each phone. Sound needs about 65 |
+| `SF_RELAY_SMALL_PACKET` | `300` | up to this size in bytes a packet counts as sound |
+| `SF_RELAY_CONTROL_KBIT` | `20` | large packets of each phone while there are no pictures. Needed to make connections |
+| `SF_RELAY_SOUND_KBIT_PER_IP` | `5000` | small packets of all phones behind one internet connection |
+| `SF_RELAY_SOUND_KBIT_PER_IP_LATE` | `1000` | the same after `SF_RELAY_DAILY_GB_PER_IP` is used up |
+| `SF_RELAY_ALLOCATIONS_PER_IP` | `200` | relay addresses for one internet connection. A phone needs about 5 |
+| `SF_RELAY_MAX_ALLOCATIONS` | `20000` | relay addresses in total, including phones with a key |
+
+The load is measured every 5 seconds, so shorter times have no effect.
+
 The app tells the parents when the relay stops the picture or is used up.
 
 Phones **with a key** have no limits and keep working when the relay is off for the others. Their traffic counts, so choose the monthly amount
@@ -230,7 +255,7 @@ Only phones that cannot connect directly use the relay, never phones in the same
   One process handles at most about 800 listening phones.
 - **Memory:** 40 MB for 1000 relayed connections, plus the buffers mentioned under Requirements.
 - **Connections:** both phones reserve about 5 addresses each on the relay, even if they end up with a direct connection. They exist only in memory.
-  The server allows 20000.
+  The server allows 20000 (`SF_RELAY_MAX_ALLOCATIONS`).
 
 There are no limits per key: whoever has one can use the relay as much as they like. Give every family its own, so that you can remove it.
 

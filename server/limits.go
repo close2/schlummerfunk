@@ -26,35 +26,30 @@ const (
 
 var levelNames = [...]string{"full", "small picture", "sound only", "off"}
 
-// videoRates is what phones are told, in kbit/s.
-var videoRates = [...]int{1000, 300, 0, 0}
-
 const (
-	packetOverhead = 50  // bytes for IP, UDP and TURN
-	smallPacket    = 300 // bytes: sound and connection checks are below, pictures and files above
+	packetOverhead = 50 // bytes for IP, UDP and TURN
+	kbit           = 1000 / 8
 
-	kbit       = rate.Limit(1000 / 8)
-	smallRate  = 256 * kbit
-	smallBurst = 32 << 10
-
-	// For all small packets of one internet connection, before and after its daily amount is used up.
-	addressRate     = 5000 * kbit
-	addressLateRate = 1000 * kbit
-	addressBurst    = 256 << 10
-	addressAllocs   = 200
+	// How much may come at once, in bytes.
+	smallBurst   = 32 << 10
+	addressBurst = 256 << 10
 
 	tickEvery = 5 * time.Second
 	saveEvery = time.Minute
-	stepAfter = 15 * time.Second
-	calmAfter = 5 * time.Minute
 )
 
-// What one phone may send in big packets. Something always passes, so that connections can still be made
-// and messages arrive.
-var (
-	bigRates  = [...]rate.Limit{2000 * kbit, 450 * kbit, 20 * kbit, 0}
-	bigBursts = [...]int{256 << 10, 128 << 10, 64 << 10, 0}
-)
+var bigBursts = [...]int{256 << 10, 128 << 10, 64 << 10, 0}
+
+// Video is what phones are told, in kbit/s.
+func (r RelayLimits) Video(level int32) int {
+	return [...]int{r.VideoKbit, r.VideoLowKbit, 0, 0}[level]
+}
+
+// bigRate is what one phone may send in big packets, with room for headers and corrections.
+// Something always passes, so that connections can still be made and messages arrive.
+func (r RelayLimits) bigRate(level int32) rate.Limit {
+	return rate.Limit([...]int{r.VideoKbit * 2, r.VideoLowKbit * 3 / 2, r.ControlKbit, 0}[level] * kbit)
+}
 
 // addressUse counts one internet connection for a day, in memory only.
 type addressUse struct {
@@ -76,6 +71,7 @@ type Limits struct {
 	perAddress int64 // bytes a day, 0: no limit
 	capacity   int64 // bits/s
 	file       string
+	conf       RelayLimits
 
 	sent    atomic.Int64 // bytes since the start
 	dropped atomic.Uint64
@@ -95,7 +91,7 @@ type Limits struct {
 
 func NewLimits(cfg *Config, now time.Time) (*Limits, error) {
 	l := &Limits{monthly: cfg.RelayMonthlyBytes, perAddress: cfg.RelayAddressBytes, capacity: cfg.RelayMaxBits,
-		file: cfg.StateFile, addresses: map[netip.Prefix]*addressUse{}, lastTick: now, lastStep: now, calmSince: now}
+		file: cfg.StateFile, conf: cfg.Relay, addresses: map[netip.Prefix]*addressUse{}, lastTick: now, lastStep: now, calmSince: now}
 	if l.file != "" {
 		b, err := os.ReadFile(l.file)
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -138,10 +134,10 @@ func (l *Limits) allow(c *relayConn, n, size int) bool {
 		level = max(level, levelSound)
 	}
 	if c.level.Swap(level) != level {
-		c.big.SetLimit(bigRates[level])
+		c.big.SetLimit(l.conf.bigRate(level))
 		c.big.SetBurst(bigBursts[level])
 	}
-	if n <= smallPacket && c.small.AllowN(time.Now(), size) {
+	if n <= l.conf.SmallPacket && c.small.AllowN(time.Now(), size) {
 		all := a.early
 		if late {
 			all = a.late
@@ -168,7 +164,7 @@ func (l *Limits) admit(ip netip.Prefix) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	a := l.addresses[ip]
-	return a == nil || a.allocs < addressAllocs
+	return a == nil || a.allocs < l.conf.AllocationsPerAddress
 }
 
 func (l *Limits) opened(c *relayConn, ip netip.Prefix) {
@@ -176,7 +172,7 @@ func (l *Limits) opened(c *relayConn, ip netip.Prefix) {
 	defer l.mu.Unlock()
 	a := l.addresses[ip]
 	if a == nil {
-		a = &addressUse{early: rate.NewLimiter(addressRate, addressBurst), late: rate.NewLimiter(addressLateRate, addressBurst)}
+		a = &addressUse{early: rate.NewLimiter(rate.Limit(l.conf.AddressKbit*kbit), addressBurst), late: rate.NewLimiter(rate.Limit(l.conf.AddressLateKbit*kbit), addressBurst)}
 		l.addresses[ip] = a
 	}
 	a.allocs++
@@ -221,7 +217,7 @@ func (l *Limits) tick(now time.Time) {
 	l.use.DayBytes += delta
 
 	if seconds := now.Sub(l.lastTick).Seconds(); seconds > 0 && l.capacity > 0 {
-		l.load(float64(delta)*8/seconds/float64(l.capacity), now)
+		l.load(float64(delta)*8/seconds/float64(l.capacity)*100, now)
 	}
 	l.lastTick = now
 
@@ -231,16 +227,16 @@ func (l *Limits) tick(now time.Time) {
 	}
 }
 
-func (l *Limits) load(load float64, now time.Time) {
-	l.busy.Store(load > 1)
-	if load > 0.5 {
+func (l *Limits) load(percent float64, now time.Time) {
+	l.busy.Store(percent > float64(l.conf.FullPercent))
+	if percent > float64(l.conf.CalmPercent) {
 		l.calmSince = now
 	}
 	switch {
-	case load > 0.8 && l.loadLevel < levelSound && now.Sub(l.lastStep) >= stepAfter:
+	case percent > float64(l.conf.BusyPercent) && l.loadLevel < levelSound && now.Sub(l.lastStep) >= l.conf.StepAfter:
 		l.loadLevel++
 		l.lastStep = now
-	case l.loadLevel > 0 && now.Sub(l.calmSince) >= calmAfter && now.Sub(l.lastStep) >= calmAfter:
+	case l.loadLevel > 0 && now.Sub(l.calmSince) >= l.conf.CalmAfter && now.Sub(l.lastStep) >= l.conf.CalmAfter:
 		l.loadLevel--
 		l.lastStep = now
 	}
@@ -250,15 +246,16 @@ func (l *Limits) load(load float64, now time.Time) {
 func (l *Limits) budgetLevel(now time.Time) int32 {
 	month, day := l.use.MonthBytes, l.use.DayBytes
 	daysLeft := int64(time.Date(now.Year(), now.Month()+1, 0, 0, 0, 0, 0, time.UTC).Day() - now.Day() + 1)
+	of := func(amount int64, percent int) int64 { return int64(float64(amount) * float64(percent) / 100) }
 	budget := (l.monthly - (month - day)) / daysLeft // what was left this morning, for each day
 	switch {
 	case l.monthly == 0:
 		return levelFull
-	case month >= l.monthly || day >= 5*budget:
+	case month >= l.monthly || day >= of(budget, l.conf.DayOffPercent):
 		return levelOff
-	case month >= l.monthly/10*9 || day >= 2*budget:
+	case month >= of(l.monthly, l.conf.MonthSoundPercent) || day >= of(budget, l.conf.DaySoundPercent):
 		return levelSound
-	case day >= budget:
+	case day >= of(budget, l.conf.DayLowPercent):
 		return levelLow
 	}
 	return levelFull

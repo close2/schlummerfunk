@@ -14,9 +14,8 @@ import (
 )
 
 const (
-	relayPortMin   = 10000
-	relayQueue     = 256
-	maxAllocations = 20000
+	relayPortMin = 10000
+	relayQueue   = 256
 )
 
 var errRelay = errors.New("not available")
@@ -43,11 +42,11 @@ func (r *relayNet) AllocatePacketConn(conf turn.AllocateListenerConfig) (net.Pac
 	}
 	c := &relayConn{net: r, packets: make(chan relayPacket, relayQueue), closed: make(chan struct{})}
 	c.client, c.open = openUser(conf.UserID)
-	c.small = rate.NewLimiter(smallRate, smallBurst)
-	c.big = rate.NewLimiter(bigRates[levelFull], bigBursts[levelFull])
+	c.small = rate.NewLimiter(rate.Limit(r.limits.conf.SoundKbit*kbit), smallBurst)
+	c.big = rate.NewLimiter(r.limits.conf.bigRate(levelFull), bigBursts[levelFull])
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if len(r.conns) >= maxAllocations {
+	if len(r.conns) >= r.limits.conf.MaxAllocations {
 		return nil, nil, errRelay
 	}
 	port := conf.RequestedPort

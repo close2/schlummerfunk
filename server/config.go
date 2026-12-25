@@ -6,8 +6,10 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const maxOtherServers = 2
@@ -32,6 +34,7 @@ type Config struct {
 	RelayMonthlyBytes int64
 	RelayAddressBytes int64 // a day
 	RelayMaxBits      int64 // a second
+	Relay             RelayLimits
 
 	TLSListen     string
 	TLSPublicPort int
@@ -40,6 +43,20 @@ type Config struct {
 
 	MaxConnections      int
 	MaxConnectionsPerIP int
+}
+
+// RelayLimits are the thresholds for phones without a key. DEPLOY.md explains them.
+type RelayLimits struct {
+	BusyPercent, FullPercent, CalmPercent int // of RelayMaxBits
+	StepAfter, CalmAfter                  time.Duration
+
+	MonthSoundPercent                             int // of the monthly amount
+	DayLowPercent, DaySoundPercent, DayOffPercent int // of the share of a day
+
+	VideoKbit, VideoLowKbit, SoundKbit, ControlKbit int // for each phone
+	AddressKbit, AddressLateKbit                    int // sound of one internet connection
+	SmallPacket                                     int // bytes
+	AllocationsPerAddress, MaxAllocations           int
 }
 
 func (c *Config) RelayEnabled() bool { return c.RelayOpen || len(c.RelayKeys) > 0 }
@@ -86,6 +103,37 @@ func LoadConfig(getenv func(string) string) (*Config, error) {
 		MaxConnections:      num("MAX_CONNECTIONS", 5000, 1, 1000000),
 		MaxConnectionsPerIP: num("MAX_CONNECTIONS_PER_IP", 32, 1, 100000),
 	}
+
+	c.Relay = RelayLimits{
+		BusyPercent:           num("RELAY_BUSY_PERCENT", 80, 1, 1000),
+		FullPercent:           num("RELAY_FULL_PERCENT", 100, 1, 1000),
+		CalmPercent:           num("RELAY_CALM_PERCENT", 50, 1, 1000),
+		StepAfter:             time.Duration(num("RELAY_STEP_SECONDS", 15, 5, 3600)) * time.Second,
+		CalmAfter:             time.Duration(num("RELAY_CALM_SECONDS", 300, 5, 86400)) * time.Second,
+		MonthSoundPercent:     num("RELAY_MONTH_SOUND_PERCENT", 90, 1, 100),
+		DayLowPercent:         num("RELAY_DAY_LOW_PERCENT", 100, 1, 10000),
+		DaySoundPercent:       num("RELAY_DAY_SOUND_PERCENT", 200, 1, 10000),
+		DayOffPercent:         num("RELAY_DAY_OFF_PERCENT", 500, 1, 10000),
+		VideoKbit:             num("RELAY_VIDEO_KBIT", 1000, 100, 100000),
+		VideoLowKbit:          num("RELAY_VIDEO_LOW_KBIT", 300, 100, 100000),
+		SoundKbit:             num("RELAY_SOUND_KBIT", 256, 100, 100000),
+		ControlKbit:           num("RELAY_CONTROL_KBIT", 20, 10, 100000),
+		AddressKbit:           num("RELAY_SOUND_KBIT_PER_IP", 5000, 100, 10000000),
+		AddressLateKbit:       num("RELAY_SOUND_KBIT_PER_IP_LATE", 1000, 100, 10000000),
+		SmallPacket:           num("RELAY_SMALL_PACKET", 300, 200, 1500),
+		AllocationsPerAddress: num("RELAY_ALLOCATIONS_PER_IP", 200, 10, 50000),
+		MaxAllocations:        num("RELAY_MAX_ALLOCATIONS", 20000, 10, 50000),
+	}
+	ordered := func(names string, values ...int) {
+		if !slices.IsSorted(values) {
+			fail(names, fmt.Errorf("must not get smaller in this order: %v", values))
+		}
+	}
+	r := c.Relay
+	ordered("RELAY_CALM_PERCENT, SF_RELAY_BUSY_PERCENT, SF_RELAY_FULL_PERCENT", r.CalmPercent, r.BusyPercent, r.FullPercent)
+	ordered("RELAY_DAY_LOW_PERCENT, SF_RELAY_DAY_SOUND_PERCENT, SF_RELAY_DAY_OFF_PERCENT", r.DayLowPercent, r.DaySoundPercent, r.DayOffPercent)
+	ordered("RELAY_VIDEO_LOW_KBIT, SF_RELAY_VIDEO_KBIT", r.VideoLowKbit, r.VideoKbit)
+	ordered("RELAY_SOUND_KBIT_PER_IP_LATE, SF_RELAY_SOUND_KBIT_PER_IP", r.AddressLateKbit, r.AddressKbit)
 
 	c.StunHost = str("STUN_HOST", c.PublicHost)
 

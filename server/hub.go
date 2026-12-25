@@ -100,8 +100,8 @@ func NewHub(cfg *Config, ice func(string) ([]iceServer, int)) *Hub {
 }
 
 // relayMessage tells a phone without a key what the relay can do for it now.
-func relayMessage(level int32) message {
-	return message{T: "relay", Relay: ptr(level < levelOff), Video: ptr(videoRates[level])}
+func (h *Hub) relayMessage(level int32) message {
+	return message{T: "relay", Relay: ptr(level < levelOff), Video: ptr(h.cfg.Relay.Video(level))}
 }
 
 // RelayLevel tells phones without a key about changes. usedUp are those that had enough for today.
@@ -116,7 +116,7 @@ func (h *Hub) RelayLevel(level int32, usedUp map[string]bool) {
 		}
 		if c.openRelay && own != c.level {
 			c.level = own
-			c.deliver(relayMessage(own))
+			c.deliver(h.relayMessage(own))
 		}
 	}
 }
@@ -135,7 +135,7 @@ func (h *Hub) relayAccess(c *client, key string, ip netip.Prefix) (m message, co
 		if c.level < levelOff {
 			user = openPrefix + c.id
 		}
-		m.Video = ptr(videoRates[c.level])
+		m.Video = ptr(h.cfg.Relay.Video(c.level))
 	}
 	h.mu.Unlock()
 	m.Servers, m.TTL = h.ice(user)
