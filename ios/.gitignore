@@ -4,3 +4,5 @@ DerivedData/
 build/
 .swiftpm/
 Package.resolved
+# Made by tools/strings.py from the texts of the Android app.
+App/Resources/*.lproj/Localizable.strings
