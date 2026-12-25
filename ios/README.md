@@ -72,7 +72,9 @@ The capability “Time Sensitive Notifications” is switched on for the identif
 
 ## What still has to be tried
 
-Written from the headers of the WebRTC build and Apple's documentation, never run:
+Written from the headers of the WebRTC build and Apple's documentation, never run. One iPhone is enough for most of it:
+[`tools/testphone`](../tools/testphone) plays the other phone in a browser on a Mac or PC.
+
 
 - Sound from baby to parent, in the foreground and behind the lock screen, over a whole night.
 - That the baby phone's microphone runs without the system's voice processing (quiet sounds must arrive), and that the level meter moves.

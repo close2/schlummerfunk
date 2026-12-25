@@ -68,7 +68,8 @@ Every 5 minutes there is a line with route, delay and lost packets.
 
 ## iPhone
 
-The iPhone app has not run on a phone yet. Before a night, go through
+The iPhone app has not run on a phone yet. With one iPhone only, start with the [test phone](../tools/testphone): a page in a browser
+that plays the other phone. Before a night, go through
 [what still has to be tried](../ios/README.md#what-still-has-to-be-tried) in this order, with the phones next to each other:
 
 1. Pair an iPhone with an Android phone, once in each role. Both must show the same six digits.

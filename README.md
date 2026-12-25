@@ -19,6 +19,7 @@ Status: early development. Android first (10 or newer). The [iPhone app](ios) is
 | [`android/`](android) | Android app (Kotlin, Compose, WebRTC) |
 | [`ios/`](ios) | iPhone app (Swift, SwiftUI, WebRTC) |
 | [`server/`](server) | Signaling, STUN and optional relay (Go) |
+| [`tools/testphone/`](tools/testphone) | The other phone in a browser, for trying an app with one phone |
 | [`protocol/`](protocol) | Wire protocol and test vectors |
 | [`DEPLOY.md`](DEPLOY.md) | What the server expects from its environment |
 | [`docs/PLAN.md`](docs/PLAN.md) | Design and plan |
