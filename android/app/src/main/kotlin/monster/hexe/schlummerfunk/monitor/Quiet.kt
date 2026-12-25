@@ -30,11 +30,14 @@ class Quiet(private val context: Context, private val store: Store?) {
     private var active = false
     private val condition: Uri = Condition.newId(context).appendPath("watching").build()
 
+    /** Not the ringer mode: Android calls it silent during every "do not disturb", even if favourites may ring. */
+    private val rings get() = audio.getStreamVolume(AudioManager.STREAM_RING) > 0 || audio.getStreamVolume(AudioManager.STREAM_NOTIFICATION) > 0
+
     /** Who or what "do not disturb" lets through, one of [Ctl.GAPS]. */
-    val gaps: List<String> get() = if (audio.ringerMode != AudioManager.RINGER_MODE_NORMAL) emptyList() else gaps(manager, active)
+    val gaps: List<String> get() = if (rings) gaps(manager, active) else emptyList()
 
     /** Other apps can make a sound. */
-    val loud: Boolean get() = audio.ringerMode == AudioManager.RINGER_MODE_NORMAL && (!manager.disturbs || gaps.isNotEmpty())
+    val loud: Boolean get() = rings && (!manager.disturbs || gaps.isNotEmpty())
 
     /** When the next alarm clock rings, if that is within a day. */
     val alarmAt: Long? get() = clock.nextAlarmClock?.triggerTime?.takeIf { it - System.currentTimeMillis() in 0..24 * 3600_000L }

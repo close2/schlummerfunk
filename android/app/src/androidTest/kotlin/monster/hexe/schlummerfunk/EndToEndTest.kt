@@ -497,10 +497,17 @@ class EndToEndTest {
         eventually("connected") { seen().health == LinkHealth.OK }
         eventually("parents are warned") { seen().loud && seen().gaps.isEmpty() }
         // The user has switched on "do not disturb", and favourites may ring.
-        device.executeShellCommand("cmd notification set_dnd priority")
+        val shell = android.os.Build.VERSION.SDK_INT >= 30 // Android 10 has no such command
+        if (shell) device.executeShellCommand("cmd notification set_dnd priority") else {
+            baby.set { it.copy(quietPhone = false) }
+            device.executeShellCommand("cmd notification allow_dnd ${context.packageName}")
+            eventually("allowed") { manager.isNotificationPolicyAccessGranted }
+            manager.setInterruptionFilter(android.app.NotificationManager.INTERRUPTION_FILTER_PRIORITY)
+        }
         eventually("parents hear of the exceptions") { seen().loud && seen().gaps.isNotEmpty() }
         android.util.Log.i("schlummerfunk", "TEST exceptions ${seen().gaps}")
         device.executeShellCommand("cmd notification allow_dnd ${context.packageName}")
+        baby.set { it.copy(quietPhone = true) }
         eventually("nobody gets through") { !seen().loud && seen().gaps.isEmpty() }
         if (android.os.Build.VERSION.SDK_INT >= 30) manager.consolidatedNotificationPolicy.priorityCategories.let { c ->
             assertEquals("only alarms and media: $c", 0, c and android.app.NotificationManager.Policy.PRIORITY_CATEGORY_CALLS)
@@ -525,7 +532,7 @@ class EndToEndTest {
         baby.stop()
         Thread.sleep(2000)
         assertEquals("the user's own profile stays", android.app.NotificationManager.INTERRUPTION_FILTER_PRIORITY, manager.currentInterruptionFilter)
-        device.executeShellCommand("cmd notification set_dnd off")
+        if (shell) device.executeShellCommand("cmd notification set_dnd off") else manager.setInterruptionFilter(android.app.NotificationManager.INTERRUPTION_FILTER_ALL)
         eventually("as before") { manager.currentInterruptionFilter == android.app.NotificationManager.INTERRUPTION_FILTER_ALL }
 
         // Without a profile of the user, the one of this app is enough.
