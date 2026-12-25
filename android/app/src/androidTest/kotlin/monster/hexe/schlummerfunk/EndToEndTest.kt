@@ -411,14 +411,15 @@ class EndToEndTest {
         eventually("picture arrives") { seen().videoWidth > 0 }
 
         // The relay is busy: a smaller picture, then none, then all again.
-        eventually("large picture") { maxOf(seen().videoWidth, seen().videoHeight) > 640 }
+        // WebRTC makes it a third smaller while the emulator is busy: 640 instead of 960 or 1024. Half of it is at most 512.
+        eventually("large picture") { maxOf(seen().videoWidth, seen().videoHeight) > 600 }
         Rtc.videoLimit = 300
-        eventually("small picture") { seen().videoLimit == 300 && seen().videoOn && maxOf(seen().videoWidth, seen().videoHeight) in 1..640 }
+        eventually("small picture") { seen().videoLimit == 300 && seen().videoOn && maxOf(seen().videoWidth, seen().videoHeight) in 1..600 }
         Rtc.videoLimit = 0
         eventually("no picture") { seen().videoLimit == 0 && !seen().videoOn }
         assertEquals(LinkHealth.OK, seen().health)
         Rtc.videoLimit = null
-        eventually("large picture again") { seen().videoLimit == null && seen().videoOn && maxOf(seen().videoWidth, seen().videoHeight) > 640 }
+        eventually("large picture again") { seen().videoLimit == null && seen().videoOn && maxOf(seen().videoWidth, seen().videoHeight) > 600 }
         parent.on { (parent.monitor as ParentMonitor).setWant("p", Want()) }
 
         val stable = SystemClock.elapsedRealtime() + 20_000
@@ -600,7 +601,7 @@ class EndToEndTest {
 
         parent.stop(byUser = true)
         eventually("only the browser is left") { baby.state().listeners.singleOrNull()?.viewer == true && baby.on { (baby.monitor as BabyMonitor).somebodyMissing } }
-        baby.set { it.copy(babyName = "Mia", reach = Reach(ntfyUrl = inbox.url)) }
+        baby.set { it.copy(babyName = "Mia", reach = Reach(ntfyUrl = inbox.url, delayMinutes = 0)) }
         eventually("the baby phone looks after itself") { baby.state().run { alone && micLevel != null } }
         viewer.stop(byUser = true)
         eventually("and still hears without the browser") { baby.state().run { alone && listeners.isEmpty() && micLevel != null && micLevel in -90f..-40f } }
