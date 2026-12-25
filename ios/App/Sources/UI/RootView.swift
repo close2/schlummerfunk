@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
 
 struct RootView: View {
     @EnvironmentObject var engine: Engine
@@ -24,7 +25,6 @@ struct RootView: View {
             if night && s.running { NightScreen(night: $night) }
         }
         .preferredColorScheme(.dark)
-        .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in touched = Date() })
         .fullScreenCover(isPresented: $pairing, onDismiss: { engine.endPairing() }) { PairScreen(shown: $pairing) }
         .onOpenURL { url in
             // The camera of the phone has read the code of a baby phone.
@@ -36,6 +36,7 @@ struct RootView: View {
         .onReceive(clockTick) { _ in
             // The screen stays on, but black: only an app on the screen may use the camera, and nothing puts it to sleep.
             let keep = s.running && s.settings.nightScreen
+            touched = max(touched, TouchSeen.watch())
             if UIApplication.shared.isIdleTimerDisabled != keep { UIApplication.shared.isIdleTimerDisabled = keep }
             if keep && !night && !pairing && !s.ringing && phase == .active && Date().timeIntervalSince(touched) > 45 && readPower().charging { night = true }
         }
@@ -72,6 +73,33 @@ struct RoleScreen: View {
             }
         }
     }
+}
+
+/** Notices every touch without taking it away from anything, so that the night screen only comes when nobody uses the phone. */
+final class TouchSeen: UIGestureRecognizer, UIGestureRecognizerDelegate {
+    private static var last = Date()
+    private static weak var installed: TouchSeen?
+
+    /** When the screen was touched last. */
+    static func watch() -> Date {
+        if installed == nil, let window = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first {
+            let seen = TouchSeen(target: nil, action: nil)
+            seen.cancelsTouchesInView = false
+            seen.delaysTouchesBegan = false
+            seen.delaysTouchesEnded = false
+            seen.delegate = seen
+            window.addGestureRecognizer(seen)
+            installed = seen
+        }
+        return last
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        TouchSeen.last = Date()
+        state = .failed
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
 }
 
 /** A role is chosen, but nothing is watching. */

@@ -141,6 +141,7 @@ final class Engine: ObservableObject, SignalingListener {
         if monitor != nil { return }
         Diag.log("start as \(role.rawValue)")
         store.update { $0.running = true }
+        notices.starve() // the message about the interruption has done its work
         UIDevice.current.isBatteryMonitoringEnabled = true
         let s = openSignaling(role)
         let changed: () -> Void = { [weak self] in self?.dirty = true }
