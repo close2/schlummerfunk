@@ -112,7 +112,7 @@ class BabyMonitor(
     private val ownBattery = BatteryWatch()
     private var wasInCall = false
     private val quiet = Quiet(context, store)
-    private var disturbance: Pair<Boolean, Long?> = false to null
+    private var disturbance = Triple(false, emptyList<String>(), null as Long?)
     /** What this phone plays: the voice of the parents. */
     private val played = MicMeter { SystemClock.elapsedRealtime() }
     var playedLevel = SILENCE_DB
@@ -311,7 +311,7 @@ class BabyMonitor(
     /** The permission may be given, and an alarm clock be set, while this phone watches. */
     private fun checkQuiet() {
         if (settings.quietPhone) quiet.on() else quiet.off()
-        val now = quiet.loud to quiet.alarmAt
+        val now = Triple(quiet.loud, quiet.gaps, quiet.alarmAt)
         if (now == disturbance) return
         disturbance = now
         sessions.values.forEach(::sendCaps)
@@ -498,7 +498,7 @@ class BabyMonitor(
         l.sharedKey = workingRelayKey(l)
         l.session.send(Ctl(Ctl.CAPS, videoAllowed = videoAllowed, hasFile = settings.soundFile.isNotEmpty(), relayKey = l.sharedKey,
             name = settings.babyName.ifEmpty { null }, symbol = settings.babySymbol.ifEmpty { null }, photo = settings.babyPhoto.ifEmpty { null },
-            files = store.data.files, loud = disturbance.first, alarmAt = disturbance.second))
+            files = store.data.files, loud = disturbance.first, gaps = disturbance.second, alarmAt = disturbance.third))
     }
 
     override fun onCtl(session: Session, message: Ctl) {

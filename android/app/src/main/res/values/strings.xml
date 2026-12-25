@@ -155,7 +155,7 @@
     <string name="check_exact">Exact alarms allowed</string>
     <string name="check_exact_text">Needed for the alarm if the system closes the app.</string>
     <string name="check_fullscreen">May show alarms on the lock screen</string>
-    <string name="check_dnd">“Do not disturb” lets alarms through</string>
+    <string name="check_dnd">“Do not disturb” lets this app through</string>
     <string name="check_volume">Alarm volume is high enough</string>
     <string name="check_charging">This phone is charging</string>
     <string name="check_connection">Connected to all baby phones</string>
@@ -201,7 +201,7 @@
     <string name="bad_saver">Battery saver is on</string>
     <string name="bad_exact">Exact alarms are not allowed</string>
     <string name="bad_fullscreen">Alarms cannot appear on the lock screen</string>
-    <string name="bad_dnd">“Do not disturb” blocks alarms</string>
+    <string name="bad_dnd">“Do not disturb” blocks alarms or media</string>
     <string name="bad_volume">The alarm volume of the phone is low</string>
     <string name="bad_charging">This phone is not charging</string>
     <string name="filter">Ignore noise that is not the baby</string>
@@ -318,13 +318,26 @@
     <string name="log_notify_failed">Could not reach anybody</string>
     <string name="pair_another">Add another parent phone</string>
     <string name="quiet_phone">Silence other apps while watching</string>
-    <string name="quiet_phone_text">Calls and messages make no sound on this phone. Android asks once for permission (“Do not disturb”). Alarm clocks still ring.</string>
+    <string name="quiet_phone_text">schlummerfunk brings its own “Do not disturb” profile. Nobody gets through, not even favourites (VIPs). Android asks once for permission. Alarm clocks still ring.</string>
     <string name="check_quiet">Other apps are silenced while watching</string>
     <string name="bad_quiet">Calls and messages could wake the baby</string>
-    <string name="check_quiet_text">Allow schlummerfunk “Do not disturb”. It is switched on only while watching.</string>
+    <string name="check_quiet_text">Allow schlummerfunk “Do not disturb”. It then switches on its own profile while watching, and nobody gets through.</string>
     <string name="check_clock">No alarm clock is set on this phone</string>
     <string name="bad_clock">An alarm clock is set on this phone</string>
     <string name="check_clock_text">It rings even if everything else is silent.</string>
     <string name="baby_loud">Calls and messages on the baby phone could wake the baby</string>
     <string name="baby_clock">An alarm clock on the baby phone rings at %1$s</string>
+    <string name="zen_name">schlummerfunk</string>
+    <string name="zen_when">While the baby phone is watching</string>
+    <string name="zen_edit">Who may still ring?</string>
+    <string name="gaps">Still allowed to ring: %1$s</string>
+    <string name="baby_gaps">“Do not disturb” is on at the baby phone, but these can still ring: %1$s</string>
+    <string name="gap_calls">all calls</string>
+    <string name="gap_contacts">calls from contacts</string>
+    <string name="gap_favourites">calls from favourites (VIPs)</string>
+    <string name="gap_repeated">repeated calls</string>
+    <string name="gap_messages">messages</string>
+    <string name="gap_reminders">reminders and events</string>
+    <string name="gap_other">some calls or messages</string>
+    <string name="check_dnd_text">Allow alarms and media in the profile that is switched on. Otherwise this app is silent, too.</string>
 </resources>

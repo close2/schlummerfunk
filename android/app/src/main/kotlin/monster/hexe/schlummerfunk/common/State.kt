@@ -125,6 +125,8 @@ data class BabyState(
     val photo: String = "",
     /** Something on the baby phone can wake the child: other apps, or an alarm clock at this time. */
     val loud: Boolean = false,
+    /** Its "do not disturb" is on, but lets these through. */
+    val gaps: List<String> = emptyList(),
     val alarmAt: Long = 0,
     val talking: Boolean = false,
 )

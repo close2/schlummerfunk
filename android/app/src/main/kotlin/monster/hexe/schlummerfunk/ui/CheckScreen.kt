@@ -43,12 +43,26 @@ import monster.hexe.schlummerfunk.common.UiState
 import monster.hexe.schlummerfunk.monitor.Output
 import monster.hexe.schlummerfunk.monitor.Quiet
 import monster.hexe.schlummerfunk.monitor.readPower
+import monster.hexe.schlummerfunk.protocol.Ctl
 import monster.hexe.schlummerfunk.protocol.LinkHealth
 import monster.hexe.schlummerfunk.protocol.Role
 
 /** [required]: monitoring cannot work without it. [serious]: it works, but not reliably. */
 class Item(val title: Int, val problem: Int, val ok: Boolean, val text: Int? = null, val required: Boolean = false, val permission: String? = null, val fix: Intent? = null,
-    val serious: Boolean = required, val action: ((Context) -> Unit)? = null)
+    val serious: Boolean = required, val action: ((Context) -> Unit)? = null, val detail: String? = null)
+
+/** Who can still ring although "do not disturb" is on. */
+fun gapsText(context: Context, gaps: List<String>): String = gaps.joinToString(", ") {
+    context.getString(when (it) {
+        Ctl.GAP_CALLS -> R.string.gap_calls
+        Ctl.GAP_CONTACTS -> R.string.gap_contacts
+        Ctl.GAP_FAVOURITES -> R.string.gap_favourites
+        Ctl.GAP_REPEATED -> R.string.gap_repeated
+        Ctl.GAP_MESSAGES -> R.string.gap_messages
+        Ctl.GAP_REMINDERS -> R.string.gap_reminders
+        else -> R.string.gap_other
+    })
+}
 
 private fun Context.granted(p: String) = checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
 
@@ -65,11 +79,16 @@ fun checks(context: Context, state: UiState): List<Item> = buildList {
     }
     if (state.role == Role.BABY) {
         val quiet = Quiet(context, null)
-        // While it watches, the app takes care of it.
-        val automatic = state.settings.quietPhone && notifications.isNotificationPolicyAccessGranted
-        add(Item(R.string.check_quiet, R.string.bad_quiet, automatic || !quiet.loud, R.string.check_quiet_text, fix = Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)))
+        val allowed = notifications.isNotificationPolicyAccessGranted
+        // While it watches, the app takes care of it, unless the user has changed the profile.
+        val ok = if (state.settings.quietPhone && allowed && !state.running) true else !quiet.loud
+        val gaps = quiet.gaps
+        add(Item(R.string.check_quiet, R.string.bad_quiet, ok, if (allowed) null else R.string.check_quiet_text,
+            fix = if (!allowed) Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS) else Quiet.page(context) ?: Intent("android.settings.ZEN_MODE_SETTINGS"),
+            detail = if (gaps.isEmpty()) null else context.getString(R.string.gaps, gapsText(context, gaps))))
         add(Item(R.string.check_clock, R.string.bad_clock, quiet.alarmAt == null, R.string.check_clock_text, fix = Intent(android.provider.AlarmClock.ACTION_SHOW_ALARMS)))
     }
+    add(Item(R.string.check_dnd, R.string.bad_dnd, !Quiet.mutesUs(notifications), R.string.check_dnd_text, serious = true, fix = Intent("android.settings.ZEN_MODE_SETTINGS")))
     add(Item(R.string.check_notifications, R.string.bad_notifications, notifications.areNotificationsEnabled(), R.string.check_notifications_text, true,
         if (Build.VERSION.SDK_INT >= 33) Manifest.permission.POST_NOTIFICATIONS else null,
         Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)))
@@ -89,7 +108,6 @@ fun checks(context: Context, state: UiState): List<Item> = buildList {
                 fix = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, app)))
         if (Build.VERSION.SDK_INT >= 34)
             add(Item(R.string.check_fullscreen, R.string.bad_fullscreen, notifications.canUseFullScreenIntent(), fix = Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, app)))
-        add(Item(R.string.check_dnd, R.string.bad_dnd, notifications.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_NONE, fix = Intent("android.settings.ZEN_MODE_SETTINGS")))
         if (!state.settings.forceSpeaker) {
             val audio = context.getSystemService(AudioManager::class.java)
             add(Item(R.string.check_volume, R.string.bad_volume, audio.getStreamVolume(AudioManager.STREAM_ALARM) * 2 >= audio.getStreamMaxVolume(AudioManager.STREAM_ALARM),
@@ -120,6 +138,7 @@ fun CheckRow(item: Item, requestPermission: (String) -> Unit) {
         Symbol(if (item.ok) R.drawable.ic_good else R.drawable.ic_warning, if (item.ok) Good else if (item.serious) Bad else Warn)
         Column(Modifier.weight(1f)) {
             Text(stringResource(if (item.ok) item.title else item.problem))
+            if (!item.ok) item.detail?.let { Small(it) }
             if (!item.ok) item.text?.let { Small(stringResource(it)) }
         }
         if (!item.ok && (item.fix != null || item.permission != null || item.action != null)) FilledTonalButton({

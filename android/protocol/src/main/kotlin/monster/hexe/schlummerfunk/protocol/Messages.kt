@@ -99,10 +99,21 @@ data class Ctl(
     val link: String? = null,
     /** Other apps on the baby phone can make a sound. */
     val loud: Boolean? = null,
+    /** "Do not disturb" is on, but lets these through: some of [GAPS]. */
+    val gaps: List<String>? = null,
     /** When an alarm clock on the baby phone rings, in Unix milliseconds. */
     val alarmAt: Long? = null,
 ) {
     companion object {
+        const val GAP_CALLS = "calls"
+        const val GAP_CONTACTS = "contacts"
+        const val GAP_FAVOURITES = "favourites"
+        const val GAP_REPEATED = "repeated"
+        const val GAP_MESSAGES = "messages"
+        const val GAP_REMINDERS = "reminders"
+        const val GAP_OTHER = "other"
+        val GAPS = setOf(GAP_CALLS, GAP_CONTACTS, GAP_FAVOURITES, GAP_REPEATED, GAP_MESSAGES, GAP_REMINDERS, GAP_OTHER)
+
         const val WANT = "want"
         const val TALK = "talk"
         const val SOUND = "sound"

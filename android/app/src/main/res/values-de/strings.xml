@@ -154,7 +154,7 @@
     <string name="check_exact">Genaue Alarme erlaubt</string>
     <string name="check_exact_text">Nötig für den Alarm, wenn das System die App beendet.</string>
     <string name="check_fullscreen">Darf Alarme auf dem Sperrbildschirm zeigen</string>
-    <string name="check_dnd">„Bitte nicht stören“ lässt Alarme durch</string>
+    <string name="check_dnd">„Bitte nicht stören“ lässt diese App durch</string>
     <string name="check_volume">Alarmlautstärke reicht aus</string>
     <string name="check_charging">Dieses Handy lädt</string>
     <string name="check_connection">Mit allen Babyhandys verbunden</string>
@@ -200,7 +200,7 @@
     <string name="bad_saver">Der Energiesparmodus ist eingeschaltet</string>
     <string name="bad_exact">Genaue Alarme sind nicht erlaubt</string>
     <string name="bad_fullscreen">Alarme erscheinen nicht auf dem Sperrbildschirm</string>
-    <string name="bad_dnd">„Bitte nicht stören“ blockiert Alarme</string>
+    <string name="bad_dnd">„Bitte nicht stören“ blockiert Wecker oder Medien</string>
     <string name="bad_volume">Die Wecker-Lautstärke des Handys ist niedrig</string>
     <string name="bad_charging">Dieses Handy lädt nicht</string>
     <string name="filter">Geräusche ignorieren, die nicht vom Baby sind</string>
@@ -317,13 +317,26 @@
     <string name="log_notify_failed">Niemand konnte erreicht werden</string>
     <string name="pair_another">Weiteres Elternhandy hinzufügen</string>
     <string name="quiet_phone">Andere Apps beim Überwachen stummschalten</string>
-    <string name="quiet_phone_text">Anrufe und Nachrichten machen auf diesem Handy keinen Ton. Android fragt einmal um Erlaubnis („Bitte nicht stören“). Wecker klingeln trotzdem.</string>
+    <string name="quiet_phone_text">schlummerfunk bringt ein eigenes Profil für „Bitte nicht stören“ mit. Niemand kommt durch, auch keine Favoriten (VIPs). Android fragt einmal um Erlaubnis. Wecker klingeln trotzdem.</string>
     <string name="check_quiet">Andere Apps sind beim Überwachen stumm</string>
     <string name="bad_quiet">Anrufe und Nachrichten könnten das Baby wecken</string>
-    <string name="check_quiet_text">Erlaube schlummerfunk „Bitte nicht stören“. Es ist nur beim Überwachen eingeschaltet.</string>
+    <string name="check_quiet_text">Erlaube schlummerfunk „Bitte nicht stören“. Es schaltet dann beim Überwachen sein eigenes Profil ein, und niemand kommt durch.</string>
     <string name="check_clock">Auf diesem Handy ist kein Wecker gestellt</string>
     <string name="bad_clock">Auf diesem Handy ist ein Wecker gestellt</string>
     <string name="check_clock_text">Er klingelt, auch wenn sonst alles stumm ist.</string>
     <string name="baby_loud">Anrufe und Nachrichten am Babyhandy könnten das Baby wecken</string>
     <string name="baby_clock">Am Babyhandy klingelt um %1$s ein Wecker</string>
+    <string name="zen_name">schlummerfunk</string>
+    <string name="zen_when">Solange das Babyhandy überwacht</string>
+    <string name="zen_edit">Wer darf trotzdem klingeln?</string>
+    <string name="gaps">Darf trotzdem klingeln: %1$s</string>
+    <string name="baby_gaps">Am Babyhandy ist „Bitte nicht stören“ an, trotzdem können klingeln: %1$s</string>
+    <string name="gap_calls">alle Anrufe</string>
+    <string name="gap_contacts">Anrufe von Kontakten</string>
+    <string name="gap_favourites">Anrufe von Favoriten (VIPs)</string>
+    <string name="gap_repeated">wiederholte Anrufe</string>
+    <string name="gap_messages">Nachrichten</string>
+    <string name="gap_reminders">Erinnerungen und Termine</string>
+    <string name="gap_other">manche Anrufe oder Nachrichten</string>
+    <string name="check_dnd_text">Erlaube Wecker und Medien im eingeschalteten Profil. Sonst ist auch diese App stumm.</string>
 </resources>

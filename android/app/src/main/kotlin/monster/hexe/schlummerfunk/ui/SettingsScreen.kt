@@ -32,6 +32,7 @@ import monster.hexe.schlummerfunk.common.LogKind
 import monster.hexe.schlummerfunk.common.Playback
 import monster.hexe.schlummerfunk.common.Settings
 import monster.hexe.schlummerfunk.common.UiState
+import monster.hexe.schlummerfunk.monitor.Quiet
 import monster.hexe.schlummerfunk.protocol.Role
 import monster.hexe.schlummerfunk.protocol.isServerUrl
 
@@ -73,6 +74,8 @@ fun SettingsScreen(state: UiState, client: Client, reach: () -> Unit) {
                 if (it && !context.getSystemService(android.app.NotificationManager::class.java).isNotificationPolicyAccessGranted)
                     open(context, Intent(android.provider.Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
             }
+            val profile = remember(state) { Quiet.page(context) }
+            if (s.quietPhone && profile != null) TextButton({ open(context, profile) }) { Text(stringResource(R.string.zen_edit)) }
             Toggle(stringResource(R.string.allow_video), s.allowVideo) { save(s.copy(allowVideo = it)) }
             val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
                 if (uri != null) {

@@ -495,9 +495,22 @@ class EndToEndTest {
         parent.start(StoredPair("p", "Baby", Role.PARENT, key, "", lan = listOf("127.0.0.1:$port")))
         fun seen() = parent.state().babies.single()
         eventually("connected") { seen().health == LinkHealth.OK }
-        eventually("parents are warned") { seen().loud }
+        eventually("parents are warned") { seen().loud && seen().gaps.isEmpty() }
+        // The user has switched on "do not disturb", and favourites may ring.
+        device.executeShellCommand("cmd notification set_dnd priority")
+        eventually("parents hear of the exceptions") { seen().loud && seen().gaps.isNotEmpty() }
+        android.util.Log.i("schlummerfunk", "TEST exceptions ${seen().gaps}")
         device.executeShellCommand("cmd notification allow_dnd ${context.packageName}")
-        eventually("silenced") { !seen().loud && manager.currentInterruptionFilter == android.app.NotificationManager.INTERRUPTION_FILTER_ALARMS }
+        eventually("nobody gets through") { !seen().loud && seen().gaps.isEmpty() }
+        if (android.os.Build.VERSION.SDK_INT >= 30) manager.consolidatedNotificationPolicy.priorityCategories.let { c ->
+            assertEquals("only alarms and media: $c", 0, c and android.app.NotificationManager.Policy.PRIORITY_CATEGORY_CALLS)
+            assertEquals("only alarms and media: $c", 0, c and android.app.NotificationManager.Policy.PRIORITY_CATEGORY_REPEAT_CALLERS)
+        }
+        assertEquals(1, manager.automaticZenRules.size)
+        assertFalse(monster.hexe.schlummerfunk.monitor.Quiet.mutesUs(manager))
+        monster.hexe.schlummerfunk.monitor.Quiet.page(context)?.let {
+            context.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); Thread.sleep(4000); screenshot("9-profile"); device.pressHome()
+        }
         // The sound for the baby is not silenced.
         parent.on { (parent.monitor as ParentMonitor).sound("p", true, "pink", 30, 0) }
         eventually("rain") { baby.on { (baby.monitor as BabyMonitor).soothes } }
@@ -510,7 +523,17 @@ class EndToEndTest {
         clock.cancel(ring)
         eventually("alarm clock is gone") { seen().alarmAt == 0L }
         baby.stop()
+        Thread.sleep(2000)
+        assertEquals("the user's own profile stays", android.app.NotificationManager.INTERRUPTION_FILTER_PRIORITY, manager.currentInterruptionFilter)
+        device.executeShellCommand("cmd notification set_dnd off")
         eventually("as before") { manager.currentInterruptionFilter == android.app.NotificationManager.INTERRUPTION_FILTER_ALL }
+
+        // Without a profile of the user, the one of this app is enough.
+        baby.watch()
+        eventually("silenced") { manager.currentInterruptionFilter != android.app.NotificationManager.INTERRUPTION_FILTER_ALL }
+        assertEquals("the same profile again", 1, manager.automaticZenRules.size)
+        baby.stop()
+        eventually("sounds again") { manager.currentInterruptionFilter == android.app.NotificationManager.INTERRUPTION_FILTER_ALL }
     }
 
     /** A quiet tone of some seconds. */

@@ -322,6 +322,7 @@ class ParentMonitor(
         private var stored: List<SoundFile>? = null
         var soundFailed = false
         private var loud = false
+        private var gaps = emptyList<String>()
         private var alarmAt = 0L
         private var sending: Int? = null
         private var sendingId = ""
@@ -576,6 +577,7 @@ class ParentMonitor(
                     videoAllowed = message.videoAllowed == true
                     hasFile = message.hasFile == true
                     loud = message.loud == true
+                    gaps = message.gaps.orEmpty().filter { it in Ctl.GAPS }.distinct()
                     alarmAt = message.alarmAt ?: 0
                     stored = message.files?.filter { Blobs.isId(it.id) }
                     message.relayKey?.let(::useRelayKey)
@@ -715,7 +717,7 @@ class ParentMonitor(
             return BabyState(id, name, health, if (watchedUntil > 0) ((now - watchedUntil) / 1000).toInt() else 0, route,
                 if (talkTrack != null) voiceLevel else level, talkTrack == null && gate.open, quietSince, lastNoise, sounds.toList(),
                 latest.bat, latest.chg, micOk, stopped, outdated, videoAllowed, latest.video == true, videoWidth, videoHeight,
-                latest.sound == true, hasFile, stored, soundFailed, sending, pair?.symbol.orEmpty(), pair?.photo.orEmpty(), loud, alarmAt, talkTrack != null)
+                latest.sound == true, hasFile, stored, soundFailed, sending, pair?.symbol.orEmpty(), pair?.photo.orEmpty(), loud, gaps, alarmAt, talkTrack != null)
         }
     }
 }

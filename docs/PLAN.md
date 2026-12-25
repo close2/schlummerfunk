@@ -42,6 +42,12 @@ microphone fails or its battery runs low while no parent phone is connected, als
 and call one person after the other. Ways: phone call on loudspeaker, SMS, Telegram bot, ntfy, own signal-cli server.
 The parent phone cannot tell whether somebody has answered, so it goes on until the alarm is silenced or over.
 
+## Silence on the baby phone
+
+While it watches, the app switches on its own "do not disturb" profile, which lets only alarm clocks and media through. Android combines
+all profiles, and the strictest one counts, so exceptions in the user's own profile (favourites, repeated calls) do not ring either.
+From Android 15 the user can edit this profile. Whatever may still ring is shown on both phones.
+
 ## Other music apps
 
 Spotify, YouTube and Audible neither allow nor offer to send their sound to another phone. So the baby phone plays them itself, with its own apps:
