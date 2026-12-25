@@ -15,7 +15,10 @@ jobs:
         with: { go-version-file: server/go.mod, cache-dependency-path: server/go.sum }
       - run: cd server && go build -o "$RUNNER_TEMP/sfserver" .
       - name: Protocol tests against the real server
-        run: cd ios/Protocol && SF_TEST_SERVER_BINARY="$RUNNER_TEMP/sfserver" swift test 2>&1 | tee "$RUNNER_TEMP/protocol-test.log" | grep -E "error|warning: unre|passed|failed|skipped|Executed|Build" ; exit ${PIPESTATUS[0]}
+        run: |
+          cd ios/Protocol
+          set -o pipefail
+          SF_TEST_SERVER_BINARY="$RUNNER_TEMP/sfserver" swift test 2>&1 | tee "$RUNNER_TEMP/protocol-test.log" | grep -E "error:|passed|failed|skipped|Executed|Build complete"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with: { name: protocol-test-log, path: "${{ runner.temp }}/protocol-test.log" }
