@@ -37,6 +37,7 @@ import monster.hexe.schlummerfunk.monitor.Pairing
 import monster.hexe.schlummerfunk.monitor.ParentMonitor
 import monster.hexe.schlummerfunk.monitor.SoundRecognizer
 import monster.hexe.schlummerfunk.monitor.Store
+import monster.hexe.schlummerfunk.monitor.Stored
 import monster.hexe.schlummerfunk.monitor.StoredPair
 import monster.hexe.schlummerfunk.protocol.AlarmReason
 import monster.hexe.schlummerfunk.protocol.Crypto
@@ -82,7 +83,7 @@ class EndToEndTest {
     private inner class Phone(val role: Role, val name: String) : Signaling.Listener {
         val thread = HandlerThread(name).apply { start() }
         val scope = CoroutineScope(Handler(thread.looper).asCoroutineDispatcher())
-        val store = on { Store(context, "$name.bin").apply { update { it.copy(role = role, settings = it.settings.copy(deviceName = name, server = "", warnSeconds = 5, alarmSeconds = 15)) } } }
+        val store = on { Store(context, "$name.bin").apply { update { Stored(role = role, settings = Settings(deviceName = name, server = "", warnSeconds = 5, alarmSeconds = 15)) } } }
         val signaling = on { Signaling(scope, role, this@Phone) }
         var monitor: Monitor? = null
         var pairing: Pairing? = null
