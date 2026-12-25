@@ -295,9 +295,9 @@ class BabyMonitor(
                 if (!ok) log.add(LogKind.MIC_FAILED, detail = status.name)
                 changed()
             }
+            limitVideo() // first, because it can switch off the camera
             val message = Live(Live.HEARTBEAT, beat, power.percent, power.charging, power.hot,
                 mic = if (ok) "ok" else status.name.lowercase(), video = cameraConfig != null, sound = sound.on)
-            limitVideo()
             sessions.values.forEach { it.session.send(message.copy(lim = it.session.videoLimit)) }
             sessions.values.forEach { l -> l.session.stats { s -> l.relayUrl = s.relayUrl; if (l.route != s.route) { l.route = s.route; changed() } } }
             if (power.hot && cameraConfig != null) {
