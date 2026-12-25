@@ -62,7 +62,10 @@ final class OwnMicrophone {
         Rtc.configureSession(.baby, recording: true)
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
-        if format.sampleRate <= 0 || format.channelCount == 0 { return Diag.log("own microphone: no input") }
+        if format.sampleRate <= 0 || format.channelCount == 0 {
+            Diag.log("own microphone: no input")
+            return
+        }
         input.installTap(onBus: 0, bufferSize: 4096, format: format) { buffer, _ in
             guard let data = buffer.floatChannelData else { return }
             onSamples(UnsafeBufferPointer(start: data[0], count: Int(buffer.frameLength)), Int(format.sampleRate))

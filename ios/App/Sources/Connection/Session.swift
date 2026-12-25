@@ -213,7 +213,7 @@ final class Session: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDelegate
     private func limitBandwidth() {
         if let s = audio?.sender {
             let p = s.parameters
-            for e in p.encodings { e.maxBitrateBps = 32_000; e.bitratePriority = 4; e.networkPriority = .high }
+            for e in p.encodings { e.maxBitrateBps = NSNumber(value: 32_000); e.bitratePriority = 4; e.networkPriority = .high }
             s.parameters = p
         }
         if let s = video?.sender {
@@ -223,7 +223,7 @@ final class Session: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDelegate
                 e.maxBitrateBps = NSNumber(value: kbps * 1000)
                 e.bitratePriority = 0.5
                 e.networkPriority = .veryLow
-                e.scaleResolutionDownBy = kbps < 500 ? 2 : 1 // a small sharp picture is better than a large blurred one
+                e.scaleResolutionDownBy = NSNumber(value: kbps < 500 ? 2.0 : 1.0) // a small sharp picture is better than a large blurred one
             }
             s.parameters = p
         }

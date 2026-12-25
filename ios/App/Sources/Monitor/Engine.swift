@@ -143,9 +143,10 @@ final class Engine: ObservableObject, SignalingListener {
         store.update { $0.running = true }
         UIDevice.current.isBatteryMonitoringEnabled = true
         let s = openSignaling(role)
-        let m: Monitor = role == .baby
-            ? BabyMonitor(store: store, signaling: s, log: log, blobs: blobs, notifier: notifier) { [weak self] in self?.dirty = true }
-            : ParentMonitor(store: store, signaling: s, log: log, blobs: blobs, notifier: notifier, resumed: resumed) { [weak self] in self?.dirty = true }
+        let changed: () -> Void = { [weak self] in self?.dirty = true }
+        let m: Monitor
+        if role == .baby { m = BabyMonitor(store: store, signaling: s, log: log, blobs: blobs, notifier: notifier, changed: changed) }
+        else { m = ParentMonitor(store: store, signaling: s, log: log, blobs: blobs, notifier: notifier, resumed: resumed, changed: changed) }
         monitor = m
         log.add(.started)
         m.start()
