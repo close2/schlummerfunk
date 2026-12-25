@@ -126,12 +126,13 @@ class Quiet(private val context: Context, private val store: Store?) {
             else -> false
         }
 
-        /** Where the user can change what this app's profile lets through. Null: there is no such page. */
+        /** Where the user can change what this app's profile lets through. Null: there is no such page, as in the first versions of Android 15. */
         fun page(context: Context): Intent? {
             val manager = context.getSystemService(NotificationManager::class.java)
             if (Build.VERSION.SDK_INT < 35 || !manager.isNotificationPolicyAccessGranted) return null
             val id = manager.automaticZenRules.keys.firstOrNull() ?: return null
             return Intent(Settings.ACTION_AUTOMATIC_ZEN_RULE_SETTINGS).putExtra(Settings.EXTRA_AUTOMATIC_ZEN_RULE_ID, id)
+                .takeIf { it.resolveActivity(context.packageManager) != null }
         }
     }
 }

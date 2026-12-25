@@ -36,6 +36,12 @@
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
 
+    <queries>
+        <intent>
+            <action android:name="android.settings.AUTOMATIC_ZEN_RULE_SETTINGS" />
+        </intent>
+    </queries>
+
     <application
         android:name=".App"
         android:allowBackup="false"

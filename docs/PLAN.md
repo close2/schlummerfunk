@@ -46,7 +46,7 @@ The parent phone cannot tell whether somebody has answered, so it goes on until 
 
 While it watches, the app switches on its own "do not disturb" profile, which lets only alarm clocks and media through. Android combines
 all profiles, and the strictest one counts, so exceptions in the user's own profile (favourites, repeated calls) do not ring either.
-From Android 15 the user can edit this profile. Whatever may still ring is shown on both phones.
+Where Android has a page for it (Android 15 with later updates, Android 16), the user can edit this profile. Whatever may still ring is shown on both phones.
 
 ## Other music apps
 
