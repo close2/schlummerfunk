@@ -917,9 +917,7 @@ class EndToEndTest {
             screenshot("4e-telegram")
             updates = """{"update_id":1,"message":{"chat":{"id":7,"first_name":"Ann"},"text":"/start ${Telegram.code}"}}"""
             eventually("the chat is found") { client.state.value.settings.reach.run { telegramChat == "7" && telegramName == "Ann" } }
-            tap(R.string.reach_type) // back to the top of the page
-            device.pressBack()
-            repeat(2) { device.swipe(device.displayWidth / 2, device.displayHeight * 3 / 4, device.displayWidth / 2, device.displayHeight / 4, 40) }
+            tap("Telegram") // closes it
             screenshot("4f-chats")
             tap("WhatsApp")
             screenshot("4g-whatsapp")

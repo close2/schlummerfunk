@@ -29,6 +29,8 @@ if [[ -n ${SF_SERVER_BINARY:-} ]]; then
   adb reverse tcp:8080 tcp:8080 && adb reverse tcp:8081 tcp:8081 && adb reverse tcp:8082 tcp:8082 || exit 1
   arguments=(-e server ws://127.0.0.1:8080 -e relayKey "$key")
 fi
+# Android sometimes restarts its services once more after it has started.
+for _ in $(seq 60); do adb shell am get-current-user 2>/dev/null | grep -q '^0' && break; sleep 2; done
 adb logcat -c
 timeout 1500 adb shell am instrument -w "${arguments[@]}" "$app.test/androidx.test.runner.AndroidJUnitRunner" | tee "$out/result.txt"
 adb logcat -d > "$out/logcat.txt"
