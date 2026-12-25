@@ -82,6 +82,7 @@ func run(checkOnly bool) error {
 	}
 	defer ice.Close()
 	hub := NewHub(cfg, ice.Servers)
+	hub.RelayLevel(ice.limits.level.Load(), nil) // before the first phone asks
 	go ice.Watch(ctx, hub)
 
 	errs := make(chan error, 2)
