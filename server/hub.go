@@ -60,9 +60,12 @@ type client struct {
 	topics map[string]int
 	queued atomic.Int64 // bytes
 
-	id        string // in the relay credentials, says nothing about the phone
-	openRelay bool   // uses the relay without a key; guarded by Hub.mu
-	level     int32  // what it was told; guarded by Hub.mu
+	id string // in the relay credentials, says nothing about the phone
+	// Guarded by Hub.mu.
+	asked bool  // for ICE servers
+	keyed bool  // with an accepted key
+	level int32 // of the own relay, as it was told; not for phones with a key
+	cloud bool  // it has got the relay of Cloudflare
 }
 
 // deliver never blocks: a client that does not read is disconnected and will reconnect.
@@ -82,6 +85,8 @@ func (c *client) deliver(m message) {
 type Hub struct {
 	cfg *Config
 	ice func(user string) ([]iceServer, int)
+	// cloud is the relay of Cloudflare, nil if there is none at the moment.
+	cloud func() *iceServer
 
 	mu       sync.Mutex
 	topics   map[string]*[2]*client // index: 0 baby, 1 parent
@@ -95,28 +100,80 @@ type Hub struct {
 }
 
 func NewHub(cfg *Config, ice func(string) ([]iceServer, int)) *Hub {
-	return &Hub{cfg: cfg, ice: ice, topics: map[string]*[2]*client{}, clients: map[*client]bool{},
+	return &Hub{cfg: cfg, ice: ice, cloud: func() *iceServer { return nil }, topics: map[string]*[2]*client{}, clients: map[*client]bool{},
 		perIP: map[netip.Prefix]int{}, guesses: map[netip.Prefix]*rate.Limiter{}}
 }
 
-// relayMessage tells a phone without a key what the relay can do for it now.
-func (h *Hub) relayMessage(level int32) message {
-	return message{T: "relay", Relay: ptr(level < levelOff), Video: ptr(h.cfg.Relay.Video(level))}
+// ownRelay says whether this phone may use the relay of this server now.
+func (h *Hub) ownRelay(c *client) bool {
+	return h.cfg.RelayEnabled() && (c.keyed || h.cfg.RelayOpen && c.level < levelOff)
 }
 
-// RelayLevel tells phones without a key about changes. usedUp are those that had enough for today.
+// cloudFor is the relay of Cloudflare if this phone gets it now. It costs money, so it normally only fills the gaps.
+func (h *Hub) cloudFor(c *client) *iceServer {
+	cf := h.cfg.Cloudflare
+	if !(c.keyed || cf.ForAll) || h.ownRelay(c) && !cf.Always {
+		return nil
+	}
+	return h.cloud()
+}
+
+// relayMessage tells a phone without a key what relays can do for it now.
+func (h *Hub) relayMessage(c *client) message {
+	m := message{T: "relay", Relay: ptr(h.ownRelay(c) || c.cloud)}
+	switch {
+	case h.ownRelay(c):
+		m.Video = ptr(h.cfg.Relay.Video(c.level))
+	case c.cloud:
+		m.Video = ptr(h.cfg.Cloudflare.VideoKbit)
+	case h.cfg.RelayOpen || h.cfg.Cloudflare.ForAll:
+		m.Video = ptr(0)
+	}
+	return m
+}
+
+// iceMessage has everything for the connection. Phones understand it at any time.
+func (h *Hub) iceMessage(c *client) message {
+	user := ""
+	if h.ownRelay(c) {
+		user = openPrefix + c.id
+		if c.keyed {
+			user = "key"
+		}
+	}
+	extra := h.cloudFor(c)
+	c.cloud = extra != nil
+	m := h.relayMessage(c)
+	m.T = "ice"
+	if c.keyed {
+		m.Video = nil
+	}
+	m.Servers, m.TTL = h.ice(user)
+	if extra != nil {
+		m.Servers = append(m.Servers, *extra)
+	}
+	return m
+}
+
+// RelayLevel tells phones about changes. usedUp are those without a key that had enough for today.
 func (h *Hub) RelayLevel(level int32, usedUp map[string]bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.level = level
 	for c := range h.clients {
+		if !c.asked {
+			continue
+		}
 		own := level
 		if usedUp[c.id] {
 			own = max(own, levelSound)
 		}
-		if c.openRelay && own != c.level {
-			c.level = own
-			c.deliver(h.relayMessage(own))
+		changed := !c.keyed && h.cfg.RelayOpen && own != c.level
+		c.level = own
+		if (h.cloudFor(c) != nil) != c.cloud {
+			c.deliver(h.iceMessage(c)) // other servers
+		} else if changed {
+			c.deliver(h.relayMessage(c))
 		}
 	}
 }
@@ -124,23 +181,11 @@ func (h *Hub) RelayLevel(level int32, usedUp map[string]bool) {
 // relayAccess answers a phone that asks for the relay.
 func (h *Hub) relayAccess(c *client, key string, ip netip.Prefix) (m message, code string) {
 	allowed, code := h.relayAllowed(key, ip)
-	user := ""
-	m = message{T: "ice"}
 	h.mu.Lock()
-	c.openRelay = !allowed && h.cfg.RelayOpen
-	if allowed {
-		user = "key"
-	} else if c.openRelay {
-		c.level = max(h.level, min(c.level, levelSound))
-		if c.level < levelOff {
-			user = openPrefix + c.id
-		}
-		m.Video = ptr(h.cfg.Relay.Video(c.level))
-	}
-	h.mu.Unlock()
-	m.Servers, m.TTL = h.ice(user)
-	m.Relay = ptr(user != "")
-	return m, code
+	defer h.mu.Unlock()
+	c.level = max(h.level, min(c.level, levelSound))
+	c.asked, c.keyed = true, allowed
+	return h.iceMessage(c), code
 }
 
 func ptr[T any](v T) *T { return &v }
@@ -215,7 +260,7 @@ func (h *Hub) forward(c *client, m message) (code string) {
 // relayAllowed checks the key in constant time. Wrong keys are counted per address; the caller disconnects
 // clients that are "rate-limited", which together with the length of the keys makes guessing hopeless.
 func (h *Hub) relayAllowed(key string, ip netip.Prefix) (ok bool, code string) {
-	if key == "" || len(h.cfg.RelayKeys) == 0 && !h.cfg.RelayOpen {
+	if key == "" || len(h.cfg.RelayKeys) == 0 && !h.cfg.RelayOpen && !h.cfg.Cloudflare.ForAll {
 		return false, ""
 	}
 	given := sha256.Sum256([]byte(key))
