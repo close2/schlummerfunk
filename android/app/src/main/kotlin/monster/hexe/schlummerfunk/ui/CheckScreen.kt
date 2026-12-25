@@ -41,6 +41,7 @@ import monster.hexe.schlummerfunk.common.Command
 import monster.hexe.schlummerfunk.common.Playback
 import monster.hexe.schlummerfunk.common.UiState
 import monster.hexe.schlummerfunk.monitor.Output
+import monster.hexe.schlummerfunk.monitor.Quiet
 import monster.hexe.schlummerfunk.monitor.readPower
 import monster.hexe.schlummerfunk.protocol.LinkHealth
 import monster.hexe.schlummerfunk.protocol.Role
@@ -61,6 +62,13 @@ fun checks(context: Context, state: UiState): List<Item> = buildList {
         add(Item(R.string.check_mic, R.string.bad_mic, context.granted(Manifest.permission.RECORD_AUDIO), required = true, permission = Manifest.permission.RECORD_AUDIO, fix = details))
         if (state.settings.allowVideo)
             add(Item(R.string.check_camera, R.string.bad_camera, context.granted(Manifest.permission.CAMERA), permission = Manifest.permission.CAMERA, fix = details))
+    }
+    if (state.role == Role.BABY) {
+        val quiet = Quiet(context, null)
+        // While it watches, the app takes care of it.
+        val automatic = state.settings.quietPhone && notifications.isNotificationPolicyAccessGranted
+        add(Item(R.string.check_quiet, R.string.bad_quiet, automatic || !quiet.loud, R.string.check_quiet_text, fix = Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)))
+        add(Item(R.string.check_clock, R.string.bad_clock, quiet.alarmAt == null, R.string.check_clock_text, fix = Intent(android.provider.AlarmClock.ACTION_SHOW_ALARMS)))
     }
     add(Item(R.string.check_notifications, R.string.bad_notifications, notifications.areNotificationsEnabled(), R.string.check_notifications_text, true,
         if (Build.VERSION.SDK_INT >= 33) Manifest.permission.POST_NOTIFICATIONS else null,

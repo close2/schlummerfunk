@@ -68,6 +68,11 @@ fun SettingsScreen(state: UiState, client: Client, reach: () -> Unit) {
     Section {
         Toggle(stringResource(R.string.night_screen), s.nightScreen, stringResource(R.string.night_screen_text)) { save(s.copy(nightScreen = it)) }
         if (state.role == Role.BABY) {
+            Toggle(stringResource(R.string.quiet_phone), s.quietPhone, stringResource(R.string.quiet_phone_text)) {
+                save(s.copy(quietPhone = it))
+                if (it && !context.getSystemService(android.app.NotificationManager::class.java).isNotificationPolicyAccessGranted)
+                    open(context, Intent(android.provider.Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
+            }
             Toggle(stringResource(R.string.allow_video), s.allowVideo) { save(s.copy(allowVideo = it)) }
             val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
                 if (uri != null) {

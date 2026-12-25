@@ -77,6 +77,12 @@ class Signaling(
         joinServer(peer)
     }
 
+    /** The server knows one phone per role and pair. While two parent phones use the same pairing code, they take turns. */
+    fun joinAgain(id: String) {
+        val peer = peers[id] ?: return
+        client(id)?.takeIf { it.connected }?.join(peer.keys.serverTopic, role)
+    }
+
     private fun joinServer(peer: Peer) {
         if (peer.server.isEmpty()) return
         servers.getOrPut(ServerId(peer.server, peer.relayKey)) { ServerClient(scope, peer.server, peer.relayKey, this).also { it.start() } }

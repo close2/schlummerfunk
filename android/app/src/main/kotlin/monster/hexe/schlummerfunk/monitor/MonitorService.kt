@@ -95,6 +95,7 @@ class MonitorService : Service(), Signaling.Listener {
         log = EventLog(this)
         notifier = Notifier(this, scope, log)
         blobs = blobs(this)
+        Quiet(this, store).off() // left over from a crash; it is switched on again at the start
         if (!store.unreadable) store.data.let { d -> blobs.keepOnly((d.files.map { it.id } + d.pairs.map { it.photo } + d.settings.babyPhoto).toSet()) }
         awake = Awake(this)
         watchdog = Watchdog(this)
@@ -330,7 +331,7 @@ class MonitorService : Service(), Signaling.Listener {
                 monitor?.onSettings(store.data.settings)
             }
             Command.CreateInvite -> pair(Role.BABY) { s ->
-                Pairing.asBaby(s, store.data.settings, LanAddress.own(), s.lanPort ?: 0, ::onPaired)
+                Pairing.asBaby(s, store.data.settings, LanAddress.own(), s.lanPort ?: 0, MAX_PAIRS - store.data.pairs.count { it.role == Role.BABY }, ::onPaired)
             }
             is Command.JoinInvite -> {
                 val invite = Invite.decode(command.code)

@@ -91,6 +91,7 @@ fun PairScreen(state: UiState, client: Client, close: () -> Unit) {
             PairingPhase.DONE -> {
                 Text(stringResource(R.string.pair_done, pairing.peerName), color = Good, style = MaterialTheme.typography.titleLarge)
                 Button(close) { Text(stringResource(R.string.ok)) }
+                if (baby) TextButton({ client.send(Command.CreateInvite) }) { Text(stringResource(R.string.pair_another)) }
             }
             else -> {
                 Text(stringResource(when (pairing.phase) {

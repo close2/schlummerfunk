@@ -100,7 +100,7 @@ class EndToEndTest {
             }
         }
 
-        fun <T> on(block: () -> T): T = runBlocking { withContext(scope.coroutineContext) { block() } }
+        fun <T> on(block: () -> T): T = if (Thread.currentThread() === thread) block() else runBlocking { withContext(scope.coroutineContext) { block() } }
         fun state(): UiState = on { monitor!!.fill(UiState()) }
         val log = EventLog(context)
 
@@ -424,6 +424,92 @@ class EndToEndTest {
         eventually("right key") { state().relayAvailable && !state().relayKeyRejected }
         assertEquals("monitoring was never interrupted", LinkHealth.OK, state().babies.single().health)
         assertEquals("same pair", 1, state().pairs.size)
+    }
+
+    /** Both parents scan the same code at the same time. A third phone gets its own while the baby phone is watching. */
+    @Test fun severalParents() {
+        val url = InstrumentationRegistry.getArguments().getString("server").orEmpty()
+        val baby = Phone(Role.BABY, "baby")
+        val port = baby.on { baby.signaling.listen(0) }
+        baby.set { it.copy(server = url) }
+        val babyPairs = mutableListOf<StoredPair>()
+        fun invite() = baby.on {
+            baby.pairing?.close()
+            // With a server only that way, because there the phones used to get in each other's way.
+            baby.pairing = Pairing.asBaby(baby.signaling, baby.store.data.settings, if (url.isEmpty()) listOf("127.0.0.1") else emptyList(), port) { babyPairs += it }
+            Invite.decode(baby.pairing!!.state.code)!!
+        }
+        val pairs = java.util.concurrent.ConcurrentHashMap<Phone, StoredPair>()
+        fun scan(p: Phone, code: Invite) = p.on { p.pairing = Pairing.asParent(p.signaling, p.store.data.settings, code) { pairs[p] = it } }
+        val mum = Phone(Role.PARENT, "Mum"); val dad = Phone(Role.PARENT, "Dad")
+        val code = invite()
+        listOf(mum, dad).forEach { scan(it, code) }
+        repeat(2) {
+            eventually("question ${it + 1}") { baby.on { baby.pairing!!.state.phase } == PairingPhase.CONFIRM }
+            val asked = baby.on { baby.pairing!!.state }
+            val phone = listOf(mum, dad).single { p -> p.name == asked.peerName }
+            assertEquals("digits", asked.compare, phone.on { phone.pairing!!.state.compare })
+            Thread.sleep(3000)
+            baby.on { baby.pairing!!.answer(true) }
+        }
+        eventually("both paired") { pairs.size == 2 && babyPairs.size == 2 }
+        assertEquals("the same pairs", babyPairs.map { it.id }.toSet(), pairs.values.map { it.id }.toSet())
+
+        fun run(p: Phone, pair: StoredPair) { p.on { p.pairing!!.close(); p.pairing = null }; p.start(pair) }
+        baby.watch()
+        baby.on {
+            baby.store.update { it.copy(pairs = babyPairs.toList()) }
+            babyPairs.forEach { baby.signaling.add(it.id, PairKeys(java.util.Base64.getDecoder().decode(it.key)), it.server, null) }
+        }
+        listOf(mum, dad).forEach { run(it, pairs[it]!!) }
+        fun hears(p: Phone) = p.state().babies.single().run { health == LinkHealth.OK && level > -90 }
+        eventually("both hear the baby") { hears(mum) && hears(dad) }
+
+        val grandma = Phone(Role.PARENT, "Grandma")
+        scan(grandma, invite())
+        eventually("question while watching") { baby.on { baby.pairing!!.state.phase } == PairingPhase.CONFIRM }
+        baby.on { baby.pairing!!.answer(true) }
+        eventually("third is paired") { pairs.containsKey(grandma) && babyPairs.size == 3 }
+        baby.on {
+            baby.store.update { it.copy(pairs = babyPairs.toList()) }
+            babyPairs.last().let { baby.signaling.add(it.id, PairKeys(java.util.Base64.getDecoder().decode(it.key)), it.server, null) }
+        }
+        run(grandma, pairs[grandma]!!)
+        eventually("all three hear the baby") { listOf(mum, dad, grandma).all(::hears) }
+        repeat(20) { assertTrue("and stay connected", listOf(mum, dad, grandma).all(::hears)); Thread.sleep(500) }
+        assertEquals(3, baby.state().listeners.size)
+    }
+
+    /** Nothing on the baby phone may wake the child, and the parents know what still can. */
+    @Test fun babyPhoneIsQuiet() {
+        val manager = context.getSystemService(android.app.NotificationManager::class.java)
+        val clock = context.getSystemService(android.app.AlarmManager::class.java)
+        context.getSystemService(AudioManager::class.java).ringerMode = AudioManager.RINGER_MODE_NORMAL
+        device.executeShellCommand("cmd notification disallow_dnd ${context.packageName}")
+        device.executeShellCommand("appops set ${context.packageName} SCHEDULE_EXACT_ALARM allow")
+        val baby = Phone(Role.BABY, "baby"); val parent = Phone(Role.PARENT, "parent")
+        val port = baby.on { baby.signaling.listen(0) }
+        val key = Crypto.randomBytes(32).toBase64()
+        baby.start(StoredPair("p", "Parent", Role.BABY, key, ""))
+        parent.start(StoredPair("p", "Baby", Role.PARENT, key, "", lan = listOf("127.0.0.1:$port")))
+        fun seen() = parent.state().babies.single()
+        eventually("connected") { seen().health == LinkHealth.OK }
+        eventually("parents are warned") { seen().loud }
+        device.executeShellCommand("cmd notification allow_dnd ${context.packageName}")
+        eventually("silenced") { !seen().loud && manager.currentInterruptionFilter == android.app.NotificationManager.INTERRUPTION_FILTER_ALARMS }
+        // The sound for the baby is not silenced.
+        parent.on { (parent.monitor as ParentMonitor).sound("p", true, "pink", 30, 0) }
+        eventually("rain") { baby.on { (baby.monitor as BabyMonitor).soothes } }
+        parent.on { (parent.monitor as ParentMonitor).sound("p", false, "pink", 30, 0) }
+
+        val at = System.currentTimeMillis() + 3600_000
+        val ring = android.app.PendingIntent.getBroadcast(context, 77, Intent("none").setPackage(context.packageName), android.app.PendingIntent.FLAG_IMMUTABLE)
+        clock.setAlarmClock(android.app.AlarmManager.AlarmClockInfo(at, null), ring)
+        eventually("alarm clock is shown") { seen().alarmAt == at }
+        clock.cancel(ring)
+        eventually("alarm clock is gone") { seen().alarmAt == 0L }
+        baby.stop()
+        eventually("as before") { manager.currentInterruptionFilter == android.app.NotificationManager.INTERRUPTION_FILTER_ALL }
     }
 
     /** A quiet tone of some seconds. */

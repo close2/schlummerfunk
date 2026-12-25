@@ -75,7 +75,7 @@ All are pre-negotiated. Messages are JSON with a kind `k`.
 | `sound` | parent → baby | `on`, `name` (`white`, `pink`, `brown`; `file`: the one with the id `file`, or else the one chosen on the baby phone; `app`: the music app that played last; `link`: opens the https address `link`; `next`: next song of the app), `volume` 0–100 percent of the phone's volume, `minutes` (0 = endless) |
 | `get` | parent → baby | asks for the photo with the id `file` |
 | `delete` | parent → baby | removes the stored sound `file` |
-| `caps` | baby → parent | `videoAllowed`, `hasFile`, `name` and `symbol` (an emoji) of the baby, `photo` (id), `files` (stored sounds: `id`, `name`; missing if none can be stored), `relayKey` (only one that the server accepts; the parent phone uses it if it has no working one) |
+| `caps` | baby → parent | `videoAllowed`, `hasFile`, `name` and `symbol` (an emoji) of the baby, `photo` (id), `files` (stored sounds: `id`, `name`; missing if none can be stored), `loud` (other apps can make a sound), `alarmAt` (next alarm clock of the phone, Unix ms), `relayKey` (only one that the server accepts; the parent phone uses it if it has no working one) |
 | `event` | baby → parent | `name` (`motion`, `videoOff`, `soundFailed`) |
 
 **`file`** (id 2, reliable, ordered). A file is announced by the text `{"k":"file","id":…,"kind":"sound"|"photo","name":…,"size":…}`, followed by its

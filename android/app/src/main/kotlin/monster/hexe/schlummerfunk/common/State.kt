@@ -65,6 +65,8 @@ data class Settings(
     val allowVideo: Boolean = true,
     val soundFile: String = "",
     val soundFileName: String = "",
+    /** Other apps make no sound while this phone watches. Needs a permission of Android. */
+    val quietPhone: Boolean = true,
     val babyName: String = "",
     val babySymbol: String = "",
     /** Id of the picture among the stored files. */
@@ -121,6 +123,9 @@ data class BabyState(
     val sending: Int? = null,
     val symbol: String = "",
     val photo: String = "",
+    /** Something on the baby phone can wake the child: other apps, or an alarm clock at this time. */
+    val loud: Boolean = false,
+    val alarmAt: Long = 0,
     val talking: Boolean = false,
 )
 

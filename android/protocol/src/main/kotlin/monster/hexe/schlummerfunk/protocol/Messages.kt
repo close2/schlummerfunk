@@ -97,6 +97,10 @@ data class Ctl(
     /** Id of a stored file. */
     val file: String? = null,
     val link: String? = null,
+    /** Other apps on the baby phone can make a sound. */
+    val loud: Boolean? = null,
+    /** When an alarm clock on the baby phone rings, in Unix milliseconds. */
+    val alarmAt: Long? = null,
 ) {
     companion object {
         const val WANT = "want"

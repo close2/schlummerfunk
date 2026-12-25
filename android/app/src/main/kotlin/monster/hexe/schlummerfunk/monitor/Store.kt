@@ -53,6 +53,8 @@ data class Stored(
     val settings: Settings = Settings(),
     val pairs: List<StoredPair> = emptyList(),
     val lanPort: Int = 0,
+    /** This app has switched on "do not disturb". */
+    val quieted: Boolean = false,
     /** Baby phone: sounds that parents have sent. */
     val files: List<SoundFile> = emptyList(),
 )

@@ -51,7 +51,7 @@
     <string name="remove_text">To use it again, both phones must be paired again.</string>
     <string name="rename">Rename</string>
     <string name="pair_show">Scan this code with the parent phone</string>
-    <string name="pair_show_text">Open schlummerfunk there, choose “Parent phone” and then “Add a baby phone”. The code is valid for 5 minutes. Do not share it.</string>
+    <string name="pair_show_text">Open schlummerfunk there, choose “Parent phone” and then “Add a baby phone”. Both parents can scan it at the same time. The code is valid for 5 minutes. Do not share it.</string>
     <string name="pair_copy">Copy as text</string>
     <string name="pair_scan">Scan code</string>
     <string name="pair_paste">Paste text</string>
@@ -316,4 +316,15 @@
     <string name="check_sms_text">If Android refuses: page of the app in the Android settings, menu ⋮, “Allow restricted settings”. Then try again.</string>
     <string name="log_notified">Called or written to somebody</string>
     <string name="log_notify_failed">Could not reach anybody</string>
+    <string name="pair_another">Add another parent phone</string>
+    <string name="quiet_phone">Silence other apps while watching</string>
+    <string name="quiet_phone_text">Calls and messages make no sound on this phone. Android asks once for permission (“Do not disturb”). Alarm clocks still ring.</string>
+    <string name="check_quiet">Other apps are silenced while watching</string>
+    <string name="bad_quiet">Calls and messages could wake the baby</string>
+    <string name="check_quiet_text">Allow schlummerfunk “Do not disturb”. It is switched on only while watching.</string>
+    <string name="check_clock">No alarm clock is set on this phone</string>
+    <string name="bad_clock">An alarm clock is set on this phone</string>
+    <string name="check_clock_text">It rings even if everything else is silent.</string>
+    <string name="baby_loud">Calls and messages on the baby phone could wake the baby</string>
+    <string name="baby_clock">An alarm clock on the baby phone rings at %1$s</string>
 </resources>

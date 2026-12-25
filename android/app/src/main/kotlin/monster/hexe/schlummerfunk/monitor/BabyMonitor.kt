@@ -111,6 +111,8 @@ class BabyMonitor(
     private val escalation = Escalation()
     private val ownBattery = BatteryWatch()
     private var wasInCall = false
+    private val quiet = Quiet(context, store)
+    private var disturbance: Pair<Boolean, Long?> = false to null
     /** What this phone plays: the voice of the parents. */
     private val played = MicMeter { SystemClock.elapsedRealtime() }
     var playedLevel = SILENCE_DB
@@ -148,6 +150,7 @@ class BabyMonitor(
 
     override fun start() {
         build()
+        checkQuiet()
     }
 
     private fun build() {
@@ -173,6 +176,7 @@ class BabyMonitor(
         sessions.values.forEach { it.session.send(Signal(Signal.BYE, 1, 1, it.session.sid, it.session.peerSid, why = Signal.BY_USER.takeIf { byUser })) }
         tearDown()
         volume.talk = false
+        quiet.off()
         sound.stop()
         ownMicrophone?.stop()
         ownMicrophone = null
@@ -261,6 +265,7 @@ class BabyMonitor(
         ticks++
         if (ticks % 4 == 0) {
             power = readPower(context, power.hot)
+            checkQuiet()
             beat++
             val status = mic.status()
             // After a failure it must have delivered something before it counts as repaired.
@@ -301,6 +306,16 @@ class BabyMonitor(
             val m = mapper
             router.execute { m?.renew() }
         }
+    }
+
+    /** The permission may be given, and an alarm clock be set, while this phone watches. */
+    private fun checkQuiet() {
+        if (settings.quietPhone) quiet.on() else quiet.off()
+        val now = quiet.loud to quiet.alarmAt
+        if (now == disturbance) return
+        disturbance = now
+        sessions.values.forEach(::sendCaps)
+        changed()
     }
 
     private fun watchAlone(now: Long) {
@@ -483,7 +498,7 @@ class BabyMonitor(
         l.sharedKey = workingRelayKey(l)
         l.session.send(Ctl(Ctl.CAPS, videoAllowed = videoAllowed, hasFile = settings.soundFile.isNotEmpty(), relayKey = l.sharedKey,
             name = settings.babyName.ifEmpty { null }, symbol = settings.babySymbol.ifEmpty { null }, photo = settings.babyPhoto.ifEmpty { null },
-            files = store.data.files))
+            files = store.data.files, loud = disturbance.first, alarmAt = disturbance.second))
     }
 
     override fun onCtl(session: Session, message: Ctl) {

@@ -27,12 +27,19 @@ class Pairing private constructor(
     private val signaling: Signaling,
     private val settings: Settings,
     private val exchange: PairingExchange,
+    /** How many phones may still be added. */
+    private val places: Int,
     private val onPaired: (StoredPair) -> Unit,
 ) {
     private val sequence = SignalSequence()
     private val sid = Crypto.randomId()
-    private var peerKey: String? = null
-    private var reply: Signal? = null
+
+    /** A parent phone that has scanned the code. Several may do so at the same time. */
+    private class Request(val key: String, val sid: String, val name: String, val compare: String) { var reply: Signal? = null }
+
+    /** Baby phone: by public key, in the order in which they came. */
+    private val requests = LinkedHashMap<String, Request>()
+    private var asking: Request? = null
     private var ticks = 0
     private val startedAt = System.currentTimeMillis()
 
@@ -55,28 +62,36 @@ class Pairing private constructor(
         when (signal.k) {
             Signal.PAIR_REQUEST -> if (role == Role.BABY) {
                 val key = signal.pub ?: return
-                if (peerKey == key) reply?.let(::send) // our answer was lost
-                else if (peerKey == null && state.phase == PairingPhase.SHOW_CODE) {
-                    if (!signal.compatible) { finish(PairingPhase.OUTDATED); return }
-                    peerKey = key
-                    state = state.copy(phase = PairingPhase.CONFIRM, peerName = clean(signal.name),
-                        compare = comparisonCode(invite.secret, invite.pk, key))
+                val known = requests[key]
+                if (known != null) known.reply?.let(::send) // our answer was lost
+                else if (requests.size < places && System.currentTimeMillis() / 1000 <= invite.exp + 60) {
+                    if (!signal.compatible) { if (requests.isEmpty()) finish(PairingPhase.OUTDATED); return }
+                    requests[key] = Request(key, signal.sid, clean(signal.name), comparisonCode(invite.secret, invite.pk, key))
+                    if (asking == null) askNext()
                 }
             }
             // Somebody with a photo of the code could answer, too, but does not have the key of the baby phone.
-            Signal.PAIR_OK -> if (role == Role.PARENT && !finished && fingerprint(signal.pub.orEmpty()) == invite.pk) {
+            // [Signal.to] is missing in answers of older versions, which know one parent phone only.
+            Signal.PAIR_OK -> if (role == Role.PARENT && !finished && (signal.to == null || signal.to == sid) && fingerprint(signal.pub.orEmpty()) == invite.pk) {
                 if (!signal.compatible) finish(PairingPhase.OUTDATED)
                 else save(signal.pub!!, clean(signal.name))
             }
-            Signal.PAIR_NO -> if (role == Role.PARENT && !finished) finish(PairingPhase.REFUSED)
+            Signal.PAIR_NO -> if (role == Role.PARENT && !finished && (signal.to == null || signal.to == sid)) finish(PairingPhase.REFUSED)
         }
     }
 
     /** The user of the baby phone has decided. */
     fun answer(accept: Boolean) {
-        if (state.phase != PairingPhase.CONFIRM) return
-        reply = signal(if (accept) Signal.PAIR_OK else Signal.PAIR_NO).also(::send)
-        if (accept) save(peerKey!!, state.peerName) else finish(PairingPhase.REFUSED)
+        val request = asking ?: return
+        request.reply = signal(if (accept) Signal.PAIR_OK else Signal.PAIR_NO).copy(to = request.sid).also(::send)
+        if (accept) save(request.key, request.name) else finish(PairingPhase.REFUSED)
+        askNext()
+    }
+
+    private fun askNext() {
+        val next = requests.values.firstOrNull { it.reply == null }
+        asking = next
+        if (next != null) state = state.copy(phase = PairingPhase.CONFIRM, peerName = next.name, compare = next.compare)
     }
 
     private fun save(publicKey: String, name: String) {
@@ -102,6 +117,7 @@ class Pairing private constructor(
                 if (now - startedAt > (Invite.LIFETIME_SECONDS + 60) * 1000) finish(PairingPhase.EXPIRED)
                 else if (++ticks % 4 == 0) {
                     signaling.connectLan()
+                    signaling.joinAgain(ID)
                     send(signal(Signal.PAIR_REQUEST))
                 }
             }
@@ -117,17 +133,17 @@ class Pairing private constructor(
 
         private fun clean(name: String?) = name.orEmpty().filter { !it.isISOControl() }.trim().take(40).ifEmpty { "?" }
 
-        fun asBaby(signaling: Signaling, settings: Settings, addresses: List<String>, port: Int, onPaired: (StoredPair) -> Unit): Pairing {
+        fun asBaby(signaling: Signaling, settings: Settings, addresses: List<String>, port: Int, places: Int = 4, onPaired: (StoredPair) -> Unit): Pairing {
             val new = Invite.create(settings.deviceName, settings.server, settings.relayKey.ifEmpty { null },
                 addresses.map { "$it:$port" }, System.currentTimeMillis() / 1000)
             val exchange = PairingExchange(new.secret)
             val invite = new.copy(pk = fingerprint(exchange.publicKey))
             signaling.add(ID, PairKeys(invite.secret), invite.server, invite.relayKey)
-            return Pairing(Role.BABY, invite, signaling, settings, exchange, onPaired)
+            return Pairing(Role.BABY, invite, signaling, settings, exchange, places, onPaired)
         }
 
         fun asParent(signaling: Signaling, settings: Settings, invite: Invite, onPaired: (StoredPair) -> Unit): Pairing {
-            val pairing = Pairing(Role.PARENT, invite, signaling, settings, PairingExchange(invite.secret), onPaired)
+            val pairing = Pairing(Role.PARENT, invite, signaling, settings, PairingExchange(invite.secret), 1, onPaired)
             val lan: List<InetSocketAddress> = invite.lan.take(8).mapNotNull(::parseHostPort)
             signaling.add(ID, PairKeys(invite.secret), invite.server, invite.relayKey, lan)
             return pairing

@@ -169,6 +169,8 @@ private fun BabyCard(baby: BabyState, settings: Settings, want: Want, client: Cl
         LastNoise(baby)
     }
     if (baby.outdated) Notice(R.drawable.ic_warning, stringResource(R.string.outdated), Bad)
+    if (connected && baby.loud) Notice(R.drawable.ic_warning, stringResource(R.string.baby_loud), Warn)
+    if (connected && baby.alarmAt > System.currentTimeMillis()) Notice(R.drawable.ic_history, stringResource(R.string.baby_clock, clock(baby.alarmAt)), Warn)
     if (!baby.micOk) Notice(R.drawable.ic_warning, stringResource(R.string.alarm_microphone), Bad)
     TalkButton(baby, connected, client, requestMic, Modifier.fillMaxWidth())
     Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {

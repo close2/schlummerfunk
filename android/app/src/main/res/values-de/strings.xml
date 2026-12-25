@@ -50,7 +50,7 @@
     <string name="remove_text">Zum erneuten Benutzen müssen beide Handys neu gekoppelt werden.</string>
     <string name="rename">Umbenennen</string>
     <string name="pair_show">Scanne diesen Code mit dem Elternhandy</string>
-    <string name="pair_show_text">Öffne dort schlummerfunk, wähle „Elternhandy“ und dann „Babyhandy hinzufügen“. Der Code gilt 5 Minuten. Gib ihn nicht weiter.</string>
+    <string name="pair_show_text">Öffne dort schlummerfunk, wähle „Elternhandy“ und dann „Babyhandy hinzufügen“. Beide Eltern können ihn gleichzeitig scannen. Der Code gilt 5 Minuten. Gib ihn nicht weiter.</string>
     <string name="pair_copy">Als Text kopieren</string>
     <string name="pair_scan">Code scannen</string>
     <string name="pair_paste">Text einfügen</string>
@@ -315,4 +315,15 @@
     <string name="check_sms_text">Falls Android ablehnt: Seite der App in den Android-Einstellungen, Menü ⋮, „Eingeschränkte Einstellungen zulassen“. Dann noch einmal.</string>
     <string name="log_notified">Jemanden angerufen oder angeschrieben</string>
     <string name="log_notify_failed">Niemand konnte erreicht werden</string>
+    <string name="pair_another">Weiteres Elternhandy hinzufügen</string>
+    <string name="quiet_phone">Andere Apps beim Überwachen stummschalten</string>
+    <string name="quiet_phone_text">Anrufe und Nachrichten machen auf diesem Handy keinen Ton. Android fragt einmal um Erlaubnis („Bitte nicht stören“). Wecker klingeln trotzdem.</string>
+    <string name="check_quiet">Andere Apps sind beim Überwachen stumm</string>
+    <string name="bad_quiet">Anrufe und Nachrichten könnten das Baby wecken</string>
+    <string name="check_quiet_text">Erlaube schlummerfunk „Bitte nicht stören“. Es ist nur beim Überwachen eingeschaltet.</string>
+    <string name="check_clock">Auf diesem Handy ist kein Wecker gestellt</string>
+    <string name="bad_clock">Auf diesem Handy ist ein Wecker gestellt</string>
+    <string name="check_clock_text">Er klingelt, auch wenn sonst alles stumm ist.</string>
+    <string name="baby_loud">Anrufe und Nachrichten am Babyhandy könnten das Baby wecken</string>
+    <string name="baby_clock">Am Babyhandy klingelt um %1$s ein Wecker</string>
 </resources>
