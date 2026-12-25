@@ -763,6 +763,11 @@ class EndToEndTest {
         assertEquals("both know the same pair", pair!!.id, client.state.value.pairs.single().id)
         tap(R.string.ok)
         screenshot("4-home")
+        tap(R.string.role_parent)
+        eventually("now a parent phone") { client.state.value.role == Role.PARENT }
+        screenshot("4-home-parent")
+        tap(R.string.role_baby)
+        eventually("a baby phone again") { client.state.value.role == Role.BABY && client.state.value.pairs.size == 1 }
         tap(R.string.check_short)
         screenshot("4a-check")
         device.pressBack()
@@ -803,6 +808,12 @@ class EndToEndTest {
         device.pressHome()
         SystemClock.sleep(8000)
         assertEquals("continues in the background", LinkHealth.OK, parent.state().babies.single().health)
+        context.startActivity(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        tap(R.string.role_parent)
+        screenshot("5a-change-role")
+        assertTrue("asks before it stops", client.state.value.run { running && role == Role.BABY })
+        tap(R.string.change_role)
+        eventually("stopped and changed") { client.state.value.run { !running && role == Role.PARENT } }
     }
 
     private fun startParentWithUserInterface(server: String = ""): Phone {

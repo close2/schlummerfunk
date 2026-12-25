@@ -22,14 +22,19 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -63,6 +68,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -242,10 +248,7 @@ class MainActivity : ComponentActivity() {
         var editing by rememberSaveable { mutableStateOf(false) }
         val baby = state.role == Role.BABY
         val pairs = state.pairs.filter { it.role == state.role }
-        Row(Modifier.padding(vertical = 8.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-            Symbol(R.drawable.ic_status, MaterialTheme.colorScheme.primary, 30.dp)
-            Text(stringResource(if (baby) R.string.role_baby else R.string.role_parent), style = MaterialTheme.typography.headlineMedium)
-        }
+        RoleSwitch(state)
         if (state.running) {
             if (baby) BabyPhoneView(state) else ParentPhoneView(state, client) {
                 granted(Manifest.permission.RECORD_AUDIO).also { if (!it) requestPermission(Manifest.permission.RECORD_AUDIO) }
@@ -296,9 +299,39 @@ class MainActivity : ComponentActivity() {
                     Text(stringResource(text), style = MaterialTheme.typography.labelLarge, maxLines = 1)
                 }
         }
-        if (!state.running) TextButton({ client.send(Command.SetRole(null)) }) { Text(stringResource(R.string.change_role)) }
         if (stopping) Confirm(stringResource(R.string.stop_question), stringResource(if (baby) R.string.stop_warning else R.string.stop_warning_parent),
             stringResource(R.string.stop), onNo = { stopping = false }) { stopping = false; client.send(Command.Stop) }
+    }
+
+    /** Says what this phone is and changes it. */
+    @Composable
+    private fun RoleSwitch(state: UiState) {
+        var asking by remember { mutableStateOf<Role?>(null) }
+        val colors = MaterialTheme.colorScheme
+        Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp)) {
+            if (!state.running) Text(stringResource(R.string.welcome), style = MaterialTheme.typography.titleMedium, color = colors.secondary)
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).clip(RoundedCornerShape(24.dp)).background(colors.surfaceContainer).padding(6.dp).selectableGroup(), Arrangement.spacedBy(6.dp)) {
+                for ((role, icon, text) in listOf(Triple(Role.BABY, R.drawable.ic_mic, R.string.role_baby), Triple(Role.PARENT, R.drawable.ic_headphones, R.string.role_parent))) {
+                    val on = state.role == role
+                    val color = if (on) colors.onPrimary else colors.onSurfaceVariant
+                    Column(Modifier.weight(1f).fillMaxHeight().heightIn(min = 72.dp).clip(RoundedCornerShape(18.dp)).background(if (on) colors.primary else Color.Transparent)
+                        .selectable(on, role = androidx.compose.ui.semantics.Role.RadioButton) { if (!on) { if (state.running) asking = role else client.send(Command.SetRole(role)) } }
+                        .padding(8.dp), Arrangement.spacedBy(4.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
+                        Symbol(icon, color, 26.dp)
+                        Text(stringResource(text), color = color, style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
+                    }
+                }
+            }
+            if (!state.running) Small(stringResource(if (state.role == Role.BABY) R.string.role_baby_text else R.string.role_parent_text))
+        }
+        asking?.let { role ->
+            Confirm(stringResource(R.string.stop_question), stringResource(if (state.role == Role.BABY) R.string.stop_warning else R.string.stop_warning_parent),
+                stringResource(R.string.change_role), onNo = { asking = null }) {
+                asking = null
+                client.send(Command.Stop)
+                client.send(Command.SetRole(role))
+            }
+        }
     }
 
     @Composable
