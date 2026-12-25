@@ -5,7 +5,7 @@
 - **On the phones:** settings, pair keys (encrypted) and an activity log of the last 14 days. Uninstalling the app removes them. They are excluded from backups.
 - **Baby phone:** name, picture and sent sound files are stored on the paired phones and travel encrypted end to end, like the sound.
 - **Calls and messages** to other people are off until you enter somebody. They contain the name of the baby or phone and what has happened,
-  never sound or pictures. This app does not encrypt them end to end: your phone company, Telegram, the ntfy server or your Signal server can read them.
+  never sound or pictures. This app does not encrypt them end to end: your phone company, Telegram, the Matrix server, the ntfy server or your Signal server can read them.
   The app sees only the contact you choose, not the address book.
 - **On the server** (default: `schlummerfunk.hexe.monster`): while the app is running, the server knows the IP addresses of the phones and which two
   phones belong together. This is kept in memory only and is gone when the connection ends. It cannot read the content.

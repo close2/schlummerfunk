@@ -20,6 +20,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -29,17 +31,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import monster.hexe.schlummerfunk.R
 import monster.hexe.schlummerfunk.common.Channel
 import monster.hexe.schlummerfunk.common.Command
 import monster.hexe.schlummerfunk.common.Contact
 import monster.hexe.schlummerfunk.common.Reach
 import monster.hexe.schlummerfunk.common.UiState
-import monster.hexe.schlummerfunk.monitor.Notifier
 import monster.hexe.schlummerfunk.protocol.Role
+import monster.hexe.schlummerfunk.protocol.Telegram
 import monster.hexe.schlummerfunk.protocol.isPhoneNumber
 import monster.hexe.schlummerfunk.protocol.isWebLink
 
@@ -64,6 +65,7 @@ fun ReachScreen(state: UiState, client: Client, requestPermission: (String) -> U
     val context = LocalContext.current
     val reach = state.settings.reach
     val baby = state.role == Role.BABY
+    val scope = rememberCoroutineScope()
     fun save(new: Reach) = client.send(Command.Save(client.state.value.settings.copy(reach = new)))
     fun ask(call: Boolean, sms: Boolean) {
         if (call && context.checkSelfPermission(Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED) requestPermission(Manifest.permission.CALL_PHONE)
@@ -129,31 +131,21 @@ fun ReachScreen(state: UiState, client: Client, requestPermission: (String) -> U
         if (reach.calls) Small(stringResource(R.string.reach_call_text))
     }
 
-    Section("Telegram") {
-        Small(stringResource(R.string.telegram_text))
-        Field(stringResource(R.string.telegram_token), reach.telegramToken, valid = { it.isEmpty() || Regex("\\d+:[A-Za-z0-9_-]{20,}").matches(it) },
-            error = stringResource(R.string.invalid)) { save(reach.copy(telegramToken = it, telegramChat = "", telegramName = "")) }
-        if (reach.telegramToken.isNotEmpty()) {
-            val scope = rememberCoroutineScope()
-            var chats by remember { mutableStateOf<List<Pair<String, String>>?>(null) }
-            var message by remember { mutableStateOf<Int?>(null) }
-            if (reach.telegramChat.isNotEmpty()) Text(stringResource(R.string.telegram_to, reach.telegramName))
-            TextButton({
-                scope.launch {
-                    chats = withContext(Dispatchers.IO) { Notifier.telegramChats(reach.telegramToken) }
-                    message = if (chats == null) R.string.telegram_bad else if (chats!!.isEmpty()) R.string.telegram_none else null
-                }
-            }) { Text(stringResource(R.string.telegram_find)) }
-            message?.let { Small(stringResource(it), Warn) }
-            chats?.takeIf { it.isNotEmpty() }?.let { Choice(it, reach.telegramChat.let { id -> it.find { c -> c.first == id }?.first ?: "" }) { id ->
-                save(reach.copy(telegramChat = id, telegramName = it.first { c -> c.first == id }.second)) } }
-            if (reach.telegramChat.isNotEmpty()) Test(Channel.TELEGRAM, R.string.reach_test, state, client)
-        }
-    }
+    TelegramSection(state, client, ::save)
+    MatrixSection(state, client, ::save)
 
     Section("ntfy") {
         Small(stringResource(R.string.ntfy_text))
-        Field(stringResource(R.string.ntfy_url), reach.ntfyUrl, valid = ::isServiceUrl, error = stringResource(R.string.invalid)) { save(reach.copy(ntfyUrl = it)) }
+        var made by remember { mutableIntStateOf(0) }
+        key(made) { Field(stringResource(R.string.ntfy_url), reach.ntfyUrl, valid = ::isServiceUrl, error = stringResource(R.string.invalid)) { save(reach.copy(ntfyUrl = it)) } }
+        if (reach.ntfyUrl.isEmpty()) TextButton({
+            scope.launch {
+                val url = "https://ntfy.sh/schlummerfunk-" + Telegram.newCode()
+                save(reach.copy(ntfyUrl = url))
+                client.state.first { it.settings.reach.ntfyUrl == url }
+                made++
+            }
+        }) { Text(stringResource(R.string.ntfy_make)) } else LinkButtons(reach.ntfyUrl, R.string.ntfy_open, R.string.ntfy_qr)
         if (reach.ntfyUrl.isNotEmpty()) Test(Channel.NTFY, R.string.reach_test, state, client)
     }
 
@@ -171,7 +163,7 @@ fun ReachScreen(state: UiState, client: Client, requestPermission: (String) -> U
 private fun isServiceUrl(text: String) = text.isEmpty() || isWebLink(text)
 
 @Composable
-private fun Test(channel: Channel, title: Int, state: UiState, client: Client) = Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+internal fun Test(channel: Channel, title: Int, state: UiState, client: Client) = Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
     TextButton({ client.send(Command.TestReach(channel)) }) { Text(stringResource(title)) }
     state.reached[channel]?.let { Symbol(if (it) R.drawable.ic_good else R.drawable.ic_warning, if (it) Good else Bad); Small(stringResource(if (it) R.string.reach_sent else R.string.reach_failed)) }
 }

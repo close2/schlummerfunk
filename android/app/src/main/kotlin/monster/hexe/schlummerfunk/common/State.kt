@@ -16,7 +16,7 @@ val AppJson = Json { ignoreUnknownKeys = true; encodeDefaults = true; coerceInpu
 @Serializable
 enum class Playback { CONTINUOUS, NOISE, ALERTS }
 
-enum class Channel { CALL, SMS, TELEGRAM, NTFY, SIGNAL }
+enum class Channel { CALL, SMS, TELEGRAM, NTFY, SIGNAL, MATRIX }
 
 @Serializable
 data class Contact(val name: String, val number: String, val call: Boolean = true, val sms: Boolean = false, val signal: Boolean = false)
@@ -33,13 +33,20 @@ data class Reach(
     val ntfyUrl: String = "",
     val signalUrl: String = "",
     val signalFrom: String = "",
+    val matrixUrl: String = "",
+    val matrixToken: String = "",
+    /** The room with [matrixTo], who gets the messages. */
+    val matrixRoom: String = "",
+    val matrixTo: String = "",
+    /** The key was made for this app, so it can be destroyed. */
+    val matrixLogin: Boolean = false,
     /** Parent phone: the alarm rings that long before. Baby phone: that long without a parent phone. */
     val delayMinutes: Int = 3,
     val repeatMinutes: Int = 5,
 ) {
     val calls get() = contacts.any { it.call }
     val texts get() = contacts.any { it.sms }
-    val ready get() = on && (calls || texts || telegramToken.isNotEmpty() && telegramChat.isNotEmpty() || ntfyUrl.isNotEmpty() ||
+    val ready get() = on && (calls || texts || telegramToken.isNotEmpty() && telegramChat.isNotEmpty() || ntfyUrl.isNotEmpty() || matrixRoom.isNotEmpty() ||
         signalUrl.isNotEmpty() && contacts.any { it.signal })
 }
 

@@ -116,7 +116,7 @@ private fun Compare(code: String) {
     Small(stringResource(R.string.pair_compare))
 }
 
-private fun qr(text: String): Bitmap {
+internal fun qr(text: String): Bitmap {
     val m = QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, 0, 0, mapOf(EncodeHintType.MARGIN to 3))
     val pixels = IntArray(m.width * m.height) { if (m[it % m.width, it / m.width]) 0xFF000000.toInt() else 0xFFFFFFFF.toInt() }
     return Bitmap.createBitmap(pixels, m.width, m.height, Bitmap.Config.ARGB_8888)

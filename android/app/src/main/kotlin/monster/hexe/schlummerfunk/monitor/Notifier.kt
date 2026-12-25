@@ -14,10 +14,6 @@ import android.os.Bundle
 import android.telecom.TelecomManager
 import android.telephony.SmsManager
 import android.telephony.SubscriptionManager
-import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URL
-import java.net.URLEncoder
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -29,14 +25,12 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.Json
 import monster.hexe.schlummerfunk.common.Channel
 import monster.hexe.schlummerfunk.common.LogKind
 import monster.hexe.schlummerfunk.common.Reach
+import monster.hexe.schlummerfunk.protocol.Http
+import monster.hexe.schlummerfunk.protocol.Matrix
+import monster.hexe.schlummerfunk.protocol.Telegram
 import monster.hexe.schlummerfunk.protocol.isPhoneNumber
 
 /** Calls or writes to somebody who has no paired phone at hand. */
@@ -60,6 +54,7 @@ class Notifier(private val context: Context, private val scope: CoroutineScope, 
         val jobs = buildList<Pair<Channel, suspend () -> Boolean>> {
             if (reach.telegramToken.isNotEmpty() && reach.telegramChat.isNotEmpty()) add(Channel.TELEGRAM to suspend { telegram(reach, text) })
             if (reach.ntfyUrl.isNotEmpty()) add(Channel.NTFY to suspend { ntfy(reach, text) })
+            if (reach.matrixRoom.isNotEmpty()) add(Channel.MATRIX to suspend { matrix(reach, text) })
             val signal = people.filter { it.signal }
             if (reach.signalUrl.isNotEmpty() && signal.isNotEmpty()) add(Channel.SIGNAL to suspend { signal(reach, signal.map { clean(it.number) }, text) })
             val sms = people.filter { it.sms }
@@ -138,7 +133,10 @@ class Notifier(private val context: Context, private val scope: CoroutineScope, 
         } finally { context.unregisterReceiver(receiver) }
     }
 
-    private suspend fun telegram(reach: Reach, text: String) = post(telegramUrl(reach.telegramToken, "sendMessage"), json("chat_id" to reach.telegramChat, "text" to text))
+    private suspend fun telegram(reach: Reach, text: String) = post(Telegram.url(reach.telegramToken, "sendMessage"), Telegram.message(reach.telegramChat, text))
+
+    private suspend fun matrix(reach: Reach, text: String) = post(Matrix.sendUrl(reach.matrixUrl, reach.matrixRoom, java.util.UUID.randomUUID().toString()),
+        Matrix.message(reach.matrixTo, text), Matrix.auth(reach.matrixToken), method = "PUT")
 
     private suspend fun ntfy(reach: Reach, text: String) =
         post(reach.ntfyUrl, text, mapOf("Priority" to "5", "Tags" to "baby", "Title" to "schlummerfunk"), "text/plain; charset=utf-8")
@@ -147,12 +145,10 @@ class Notifier(private val context: Context, private val scope: CoroutineScope, 
     private suspend fun signal(reach: Reach, to: List<String>, text: String) = post(reach.signalUrl.trimEnd('/') + "/v2/send",
         JsonObject(mapOf("message" to JsonPrimitive(text), "number" to JsonPrimitive(clean(reach.signalFrom)), "recipients" to buildJsonArray { to.forEach { add(JsonPrimitive(it)) } })).toString())
 
-    private fun json(vararg values: Pair<String, String>) = JsonObject(values.associate { it.first to JsonPrimitive(it.second) }).toString()
-
-    private suspend fun post(url: String, body: String, headers: Map<String, String> = emptyMap(), type: String = "application/json"): Boolean {
+    private suspend fun post(url: String, body: String, headers: Map<String, String> = emptyMap(), type: String = "application/json", method: String = "POST"): Boolean {
         repeat(3) { attempt ->
             if (attempt > 0) delay(attempt * 4000L)
-            val code = withContext(Dispatchers.IO) { request(url, body, headers, type)?.first }
+            val code = withContext(Dispatchers.IO) { Http.request(url, body, headers, type, method)?.first }
             Diag.log("notify: answer $code") // never the address: it may contain a key
             if (code in 200..299) return true
             if (code != null && code in 400..499 && code != 429) return false // wrong key or address, again will not help
@@ -162,36 +158,5 @@ class Notifier(private val context: Context, private val scope: CoroutineScope, 
 
     companion object {
         private const val CALL_MS = 5 * 60_000L
-
-        private fun telegramUrl(token: String, method: String) = "https://api.telegram.org/bot${URLEncoder.encode(token, "UTF-8").replace("%3A", ":")}/$method"
-
-        /** Status and answer. Null: no connection. Blocks. */
-        private fun request(url: String, body: String?, headers: Map<String, String> = emptyMap(), type: String = "application/json"): Pair<Int, String>? = try {
-            val c = URL(url).openConnection() as HttpURLConnection
-            c.connectTimeout = 10_000
-            c.readTimeout = 15_000
-            c.instanceFollowRedirects = false
-            headers.forEach(c::setRequestProperty)
-            if (body != null) {
-                c.requestMethod = "POST"
-                c.doOutput = true
-                c.setRequestProperty("Content-Type", type)
-                c.outputStream.use { it.write(body.toByteArray()) }
-            }
-            val code = c.responseCode
-            code to (if (code in 200..299) c.inputStream.use { it.readBytes().decodeToString() } else "").also { c.disconnect() }
-        } catch (_: IOException) { null } catch (_: RuntimeException) { null }
-
-        /** Who has written to the bot lately: id and name. Null: the key is wrong or there is no connection. Blocks. */
-        fun telegramChats(token: String): List<Pair<String, String>>? {
-            val answer = request(telegramUrl(token, "getUpdates"), null)?.takeIf { it.first == 200 }?.second ?: return null
-            return try {
-                Json.parseToJsonElement(answer).jsonObject["result"]!!.jsonArray.mapNotNull { u ->
-                    val chat = u.jsonObject.values.filterIsInstance<JsonObject>().firstNotNullOfOrNull { it["chat"] as? JsonObject } ?: return@mapNotNull null
-                    fun text(key: String) = chat[key]?.jsonPrimitive?.contentOrNull
-                    (text("id") ?: return@mapNotNull null) to (text("title") ?: listOfNotNull(text("first_name"), text("last_name")).joinToString(" "))
-                }.distinctBy { it.first }.reversed()
-            } catch (_: RuntimeException) { null }
-        }
     }
 }

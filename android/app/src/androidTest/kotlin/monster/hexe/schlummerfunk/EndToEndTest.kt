@@ -58,6 +58,7 @@ import monster.hexe.schlummerfunk.common.Contact
 import monster.hexe.schlummerfunk.common.Reach
 import monster.hexe.schlummerfunk.common.Settings
 import monster.hexe.schlummerfunk.monitor.Notifier
+import monster.hexe.schlummerfunk.protocol.Telegram
 import monster.hexe.schlummerfunk.protocol.Blobs
 import kotlin.math.roundToInt
 import org.junit.After
@@ -555,7 +556,11 @@ class EndToEndTest {
     /** A web service that notes every message. */
     private class Inbox : AutoCloseable {
         private val server = java.net.ServerSocket(0, 5, java.net.InetAddress.getByName("127.0.0.1"))
-        val url = "http://127.0.0.1:${server.localPort}/baby"
+        val base = "http://127.0.0.1:${server.localPort}"
+        val url = "$base/baby"
+        val paths = java.util.concurrent.CopyOnWriteArrayList<String>()
+        /** Answer for a path. */
+        @Volatile var answer: (String) -> String = { "" }
         val messages = java.util.concurrent.CopyOnWriteArrayList<String>()
         init {
             kotlin.concurrent.thread {
@@ -563,10 +568,13 @@ class EndToEndTest {
                     while (true) server.accept().use { s ->
                         val input = s.getInputStream().buffered()
                         fun line() = buildString { while (true) { val c = input.read(); if (c < 0 || c == 10) break; if (c != 13) append(c.toChar()) } }
+                        val path = line().substringBeforeLast(' ')
                         var length = 0
                         while (true) { val l = line(); if (l.isEmpty()) break; if (l.startsWith("Content-Length:", true)) length = l.substringAfter(':').trim().toInt() }
-                        messages += ByteArray(length) { input.read().toByte() }.decodeToString()
-                        s.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                        val body = ByteArray(length) { input.read().toByte() }.decodeToString()
+                        if (!path.startsWith("GET")) { paths += path; messages += body }
+                        val reply = answer(path).toByteArray()
+                        s.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: ${reply.size}\r\nConnection: close\r\n\r\n".toByteArray() + reply)
                     }
                 } catch (_: java.io.IOException) { } // closed
             }
@@ -589,6 +597,15 @@ class EndToEndTest {
         Thread.sleep(15_000)
         assertEquals("not again at once", 1, inbox.messages.size)
         baby.stop()
+
+        inbox.messages.clear(); inbox.paths.clear()
+        Telegram.api = inbox.base
+        baby.on { baby.notifier.send(Reach(telegramToken = "1:key", telegramChat = "7"), "Hello", 0, Channel.TELEGRAM) }
+        eventually("Telegram") { inbox.messages.size == 1 && baby.notifier.results[Channel.TELEGRAM] == true }
+        assertEquals("POST /bot1:key/sendMessage", inbox.paths[0])
+        baby.on { baby.notifier.send(Reach(matrixUrl = inbox.base, matrixToken = "secret", matrixRoom = "!room:example.org", matrixTo = "@ann:example.org"), "Hello", 0, Channel.MATRIX) }
+        eventually("Matrix") { inbox.messages.size == 2 && baby.notifier.results[Channel.MATRIX] == true }
+        assertTrue(inbox.paths[1], inbox.paths[1].startsWith("PUT /_matrix/client/v3/rooms/%21room%3Aexample.org/send/m.room.message/"))
 
         val telephony = context.getSystemService(android.telephony.TelephonyManager::class.java)
         assumeTrue("no telephone", telephony.simState == android.telephony.TelephonyManager.SIM_STATE_READY)
@@ -760,6 +777,21 @@ class EndToEndTest {
         client.send(Command.Save(client.state.value.settings.copy(reach = Reach(on = false, contacts = listOf(Contact("Oma", "+43 1 2345678"))))))
         eventually("contact") { client.state.value.settings.reach.contacts.size == 1 }
         screenshot("4d-reach")
+        Inbox().use { telegram ->
+            Telegram.api = telegram.base
+            var updates = ""
+            telegram.answer = { if ("getMe" in it) """{"ok":true,"result":{"id":1,"username":"our_baby_bot"}}""" else """{"ok":true,"result":[$updates]}""" }
+            val token = "123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11"
+            client.send(Command.Save(client.state.value.settings.run { copy(reach = reach.copy(telegramToken = token)) }))
+            tap(R.string.show_qr)
+            screenshot("4e-telegram")
+            updates = """{"update_id":1,"message":{"chat":{"id":7,"first_name":"Ann"},"text":"/start ${Telegram.code}"}}"""
+            eventually("the chat is found") { client.state.value.settings.reach.run { telegramChat == "7" && telegramName == "Ann" } }
+            tap(R.string.reach_type) // back to the top of the page
+            device.pressBack()
+            repeat(2) { device.swipe(device.displayWidth / 2, device.displayHeight * 3 / 4, device.displayWidth / 2, device.displayHeight / 4, 40) }
+            screenshot("4f-chats")
+        }
         device.pressBack()
         tap(R.string.start)
         eventually("service runs") { client.state.value.running }

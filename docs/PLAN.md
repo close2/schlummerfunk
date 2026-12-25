@@ -39,7 +39,7 @@ notification chimes until somebody taps it. This needs the exception from batter
 
 If nobody silences the alarm on the parent phone for some minutes, it calls or writes to somebody else. The baby phone does the same if it gets loud, its
 microphone fails or its battery runs low while no parent phone is connected, also if none was ever paired. Attempts are at least some minutes apart, rare after the sixth,
-and call one person after the other. Ways: phone call on loudspeaker, SMS, Telegram bot, ntfy, own signal-cli server.
+and call one person after the other. Ways: phone call on loudspeaker, SMS, Telegram bot, Matrix, ntfy, own signal-cli server.
 The parent phone cannot tell whether somebody has answered, so it goes on until the alarm is silenced or over.
 
 ## Silence on the baby phone
