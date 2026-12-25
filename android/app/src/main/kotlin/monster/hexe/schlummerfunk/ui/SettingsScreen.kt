@@ -12,6 +12,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -36,7 +37,7 @@ import monster.hexe.schlummerfunk.protocol.isServerUrl
 
 /** Saves while typing, with a short pause, and only valid values. */
 @Composable
-private fun Field(title: String, value: String, text: String? = null, valid: (String) -> Boolean = { true }, error: String = "", save: (String) -> Unit) {
+fun Field(title: String, value: String, text: String? = null, valid: (String) -> Boolean = { true }, error: String = "", save: (String) -> Unit) {
     var typed by remember { mutableStateOf(value) }
     LaunchedEffect(typed) { delay(600); if (typed != value && valid(typed.trim())) save(typed.trim()) }
     OutlinedTextField(typed, { typed = it.take(300) }, Modifier.fillMaxWidth(), label = { Text(title) }, singleLine = true, isError = !valid(typed.trim()),
@@ -44,7 +45,7 @@ private fun Field(title: String, value: String, text: String? = null, valid: (St
 }
 
 @Composable
-fun SettingsScreen(state: UiState, client: Client) {
+fun SettingsScreen(state: UiState, client: Client, reach: () -> Unit) {
     val s = state.settings
     fun save(new: Settings) = client.send(Command.Save(new))
     val context = LocalContext.current
@@ -57,8 +58,7 @@ fun SettingsScreen(state: UiState, client: Client) {
             Toggle(stringResource(R.string.noise_alert), s.noiseAlert || s.playback == Playback.ALERTS, enabled = s.playback != Playback.ALERTS) { save(s.copy(noiseAlert = it)) }
         }
         Section(stringResource(R.string.set_alarms)) {
-            Slide({ stringResource(R.string.warn_after, it) }, s.warnSeconds, 5..60, 5) { save(s.copy(warnSeconds = it)) }
-            Slide({ stringResource(R.string.alarm_after, it) }, s.alarmSeconds, 15..300, 15) { save(s.copy(alarmSeconds = it)) }
+            AlarmTimes(s, client)
             Slide({ stringResource(R.string.alarm_volume, it) }, s.alarmVolume, 10..100, 10) { save(s.copy(alarmVolume = it)) }
             TextButton({ client.send(Command.TestAlarm(true)) }) { Text(stringResource(R.string.test_alarm)) }
             Toggle(stringResource(R.string.watchdog), s.watchdog) { save(s.copy(watchdog = it)) }
@@ -79,9 +79,18 @@ fun SettingsScreen(state: UiState, client: Client) {
             }
             Text(stringResource(R.string.sound_file_set, s.soundFileName.ifEmpty { stringResource(R.string.sound_file_none) }))
             TextButton({ pick.launch(arrayOf("audio/*")) }) { Text(stringResource(R.string.choose)) }
+            // Android lets an app open another one from the background only with this permission.
+            val may by produceState(android.provider.Settings.canDrawOverlays(context)) { while (true) { delay(1000); value = android.provider.Settings.canDrawOverlays(context) } }
+            Toggle(stringResource(R.string.allow_links), may, stringResource(R.string.allow_links_text)) {
+                open(context, Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, android.net.Uri.parse("package:" + context.packageName)))
+            }
         }
         Toggle(stringResource(R.string.check_updates), s.checkUpdates) { save(s.copy(checkUpdates = it)) }
         Field(stringResource(R.string.device_name), s.deviceName, valid = { it.isNotEmpty() }) { save(s.copy(deviceName = it.take(40))) }
+    }
+    Section(stringResource(R.string.reach)) {
+        Small(stringResource(if (state.role == Role.BABY) R.string.reach_baby else R.string.reach_parent))
+        TextButton(reach) { Text(stringResource(R.string.reach_open)) }
     }
     Section(stringResource(R.string.network)) {
         Toggle(stringResource(R.string.force_wifi), s.forceWifi, stringResource(R.string.force_wifi_text)) { save(s.copy(forceWifi = it)) }
@@ -106,6 +115,13 @@ fun SettingsScreen(state: UiState, client: Client) {
     }
 }
 
+/** After how long without connection the parents are told. */
+@Composable
+fun AlarmTimes(s: Settings, client: Client) {
+    Slide({ stringResource(R.string.alarm_after, it) }, s.alarmSeconds, 15..300, 5) { client.send(Command.Save(s.copy(alarmSeconds = it))) }
+    Slide({ stringResource(R.string.warn_after, it) }, s.warnSeconds, 5..60, 5) { client.send(Command.Save(s.copy(warnSeconds = it))) }
+}
+
 fun logText(kind: LogKind): Int = when (kind) {
     LogKind.STARTED -> R.string.log_started
     LogKind.STOPPED -> R.string.log_stopped
@@ -127,6 +143,9 @@ fun logText(kind: LogKind): Int = when (kind) {
     LogKind.TALK -> R.string.log_talk
     LogKind.PAIRED -> R.string.log_paired
     LogKind.SOUND -> R.string.heard
+    LogKind.NOTIFIED -> R.string.log_notified
+    LogKind.NOTIFY_FAILED -> R.string.log_notify_failed
+    LogKind.SOUND_FAILED -> R.string.sound_failed
 }
 
 @Composable
@@ -137,10 +156,10 @@ fun LogScreen(client: Client) {
     Section {
         if (entries.isEmpty()) Text(stringResource(R.string.log_empty))
         entries.forEach { e ->
-            val bad = e.kind in setOf(LogKind.LOST, LogKind.MIC_FAILED, LogKind.WATCHDOG, LogKind.HOT)
+            val bad = e.kind in setOf(LogKind.LOST, LogKind.MIC_FAILED, LogKind.WATCHDOG, LogKind.HOT, LogKind.NOTIFY_FAILED)
             val what = if (e.kind != LogKind.SOUND) stringResource(logText(e.kind)) else
                 soundText(e.detail.substringBefore(' ')) + if (e.detail.endsWith("filtered")) " " + stringResource(R.string.filtered) else ""
-            Text(what + if (e.who.isEmpty()) "" else " · ${e.who}", color = if (bad) Bad else androidx.compose.ui.graphics.Color.Unspecified)
+            Text(what + (if (e.kind == LogKind.NOTIFIED || e.kind == LogKind.NOTIFY_FAILED) " · " + (if (e.detail == "CALL") stringResource(R.string.reach_call) else e.detail.lowercase().replaceFirstChar { it.uppercase() }) else "") + if (e.who.isEmpty()) "" else " · ${e.who}", color = if (bad) Bad else androidx.compose.ui.graphics.Color.Unspecified)
             Small(format.format(Date(e.time)))
         }
     }

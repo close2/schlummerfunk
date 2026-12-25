@@ -23,6 +23,7 @@ import monster.hexe.schlummerfunk.common.LogEntry
 import monster.hexe.schlummerfunk.common.LogKind
 import monster.hexe.schlummerfunk.common.Settings
 import monster.hexe.schlummerfunk.protocol.Role
+import monster.hexe.schlummerfunk.protocol.SoundFile
 import monster.hexe.schlummerfunk.protocol.Want
 
 @Serializable
@@ -38,6 +39,10 @@ data class StoredPair(
     val want: Want = Want(),
     /** Survives a restart of the app during the night. */
     val quietSince: Long = 0,
+    val symbol: String = "",
+    val photo: String = "",
+    /** Name and picture were chosen on this phone, so those of the baby phone do not replace them. */
+    val ownProfile: Boolean = false,
 )
 
 @Serializable
@@ -48,6 +53,8 @@ data class Stored(
     val settings: Settings = Settings(),
     val pairs: List<StoredPair> = emptyList(),
     val lanPort: Int = 0,
+    /** Baby phone: sounds that parents have sent. */
+    val files: List<SoundFile> = emptyList(),
 )
 
 /** Settings and pair keys, encrypted with a key that only exists in the Android Keystore. */

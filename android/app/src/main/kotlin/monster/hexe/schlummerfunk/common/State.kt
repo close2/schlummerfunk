@@ -5,6 +5,7 @@ import kotlinx.serialization.json.Json
 import monster.hexe.schlummerfunk.protocol.AlarmReason
 import monster.hexe.schlummerfunk.protocol.LinkHealth
 import monster.hexe.schlummerfunk.protocol.Role
+import monster.hexe.schlummerfunk.protocol.SoundFile
 import monster.hexe.schlummerfunk.protocol.Want
 
 const val DEFAULT_SERVER = "wss://schlummerfunk.hexe.monster"
@@ -14,6 +15,33 @@ val AppJson = Json { ignoreUnknownKeys = true; encodeDefaults = true; coerceInpu
 
 @Serializable
 enum class Playback { CONTINUOUS, NOISE, ALERTS }
+
+enum class Channel { CALL, SMS, TELEGRAM, NTFY, SIGNAL }
+
+@Serializable
+data class Contact(val name: String, val number: String, val call: Boolean = true, val sms: Boolean = false, val signal: Boolean = false)
+
+/** Who is called or written to if nobody has reacted, or if there is no parent phone at all. */
+@Serializable
+data class Reach(
+    val on: Boolean = true,
+    /** Called one after the other. */
+    val contacts: List<Contact> = emptyList(),
+    val telegramToken: String = "",
+    val telegramChat: String = "",
+    val telegramName: String = "",
+    val ntfyUrl: String = "",
+    val signalUrl: String = "",
+    val signalFrom: String = "",
+    /** Parent phone: the alarm rings that long before. Baby phone: that long without a parent phone. */
+    val delayMinutes: Int = 3,
+    val repeatMinutes: Int = 5,
+) {
+    val calls get() = contacts.any { it.call }
+    val texts get() = contacts.any { it.sms }
+    val ready get() = on && (calls || texts || telegramToken.isNotEmpty() && telegramChat.isNotEmpty() || ntfyUrl.isNotEmpty() ||
+        signalUrl.isNotEmpty() && contacts.any { it.signal })
+}
 
 @Serializable
 data class Settings(
@@ -37,18 +65,24 @@ data class Settings(
     val allowVideo: Boolean = true,
     val soundFile: String = "",
     val soundFileName: String = "",
+    val babyName: String = "",
+    val babySymbol: String = "",
+    /** Id of the picture among the stored files. */
+    val babyPhoto: String = "",
     // Both
     val nightScreen: Boolean = true,
     val forceWifi: Boolean = false,
     val openPorts: Boolean = false,
     val checkUpdates: Boolean = true,
+    val reach: Reach = Reach(),
 )
 
 @Serializable
 enum class Route { NONE, LOCAL, DIRECT, RELAY }
 
 @Serializable
-data class PairInfo(val id: String, val name: String, val role: Role, val server: String, val hasRelayKey: Boolean, val want: Want)
+data class PairInfo(val id: String, val name: String, val role: Role, val server: String, val hasRelayKey: Boolean, val want: Want,
+    val symbol: String = "", val photo: String = "")
 
 /** One noise in the child's room. [kind]: SoundKind.id. Times are wall clock. */
 @Serializable
@@ -79,6 +113,14 @@ data class BabyState(
     val videoHeight: Int = 0,
     val soundOn: Boolean = false,
     val hasSoundFile: Boolean = false,
+    /** Null: this baby phone cannot store sounds. */
+    val files: List<SoundFile>? = null,
+    /** The last sound could not be played. */
+    val soundFailed: Boolean = false,
+    /** Percent of a file on its way to the baby phone, -1: it did not arrive. */
+    val sending: Int? = null,
+    val symbol: String = "",
+    val photo: String = "",
     val talking: Boolean = false,
 )
 
@@ -121,6 +163,10 @@ data class UiState(
     val cameraOn: Boolean = false,
     val soundOn: Boolean = false,
     val hot: Boolean = false,
+    /** Baby phone: no parent phone is there, so it calls or writes by itself. */
+    val alone: Boolean = false,
+    /** Latest result of every way to reach somebody. */
+    val reached: Map<Channel, Boolean> = emptyMap(),
 )
 
 @Serializable
@@ -137,12 +183,18 @@ sealed interface Command {
     @Serializable data class RenamePair(val id: String, val name: String) : Command
     @Serializable data class SetWant(val id: String, val want: Want) : Command
     @Serializable data class Talk(val id: String, val on: Boolean) : Command
-    @Serializable data class Sound(val id: String, val on: Boolean, val name: String, val volume: Int, val minutes: Int) : Command
+    @Serializable data class Sound(val id: String, val on: Boolean, val name: String, val volume: Int, val minutes: Int,
+        val file: String = "", val link: String = "") : Command
+    @Serializable data class SendFile(val id: String, val uri: String, val name: String) : Command
+    @Serializable data class DeleteFile(val id: String, val file: String) : Command
+    /** [id] null: the own baby of this baby phone, told to all parent phones. */
+    @Serializable data class SetProfile(val id: String?, val name: String, val symbol: String, val photo: String) : Command
+    @Serializable data class TestReach(val channel: Channel) : Command
     @Serializable data class TestAlarm(val on: Boolean) : Command
 }
 
 @Serializable
-enum class LogKind { STARTED, STOPPED, CONNECTED, LOST, RESTORED, NOISE, MOTION, MIC_FAILED, BABY_BATTERY, PARENT_BATTERY, UNPLUGGED, HOT, WATCHDOG, LISTENING, LEFT, WATCHING, VIDEO_OFF, TALK, PAIRED, SOUND }
+enum class LogKind { STARTED, STOPPED, CONNECTED, LOST, RESTORED, NOISE, MOTION, MIC_FAILED, BABY_BATTERY, PARENT_BATTERY, UNPLUGGED, HOT, WATCHDOG, LISTENING, LEFT, WATCHING, VIDEO_OFF, TALK, PAIRED, SOUND, NOTIFIED, NOTIFY_FAILED, SOUND_FAILED }
 
 @Serializable
 data class LogEntry(val time: Long, val kind: LogKind, val who: String = "", val detail: String = "")

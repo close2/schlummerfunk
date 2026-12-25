@@ -3,6 +3,7 @@ package monster.hexe.schlummerfunk.monitor
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.SystemClock
 import java.util.concurrent.Executors
 import kotlinx.coroutines.CoroutineScope
@@ -16,17 +17,27 @@ import monster.hexe.schlummerfunk.connection.Camera
 import monster.hexe.schlummerfunk.connection.CameraConfig
 import monster.hexe.schlummerfunk.connection.Rtc
 import monster.hexe.schlummerfunk.connection.Session
+import monster.hexe.schlummerfunk.protocol.AlarmReason
+import monster.hexe.schlummerfunk.protocol.BatteryWatch
+import monster.hexe.schlummerfunk.protocol.Blobs
 import monster.hexe.schlummerfunk.protocol.Crypto
 import monster.hexe.schlummerfunk.protocol.Ctl
+import monster.hexe.schlummerfunk.protocol.Escalation
+import monster.hexe.schlummerfunk.protocol.FileMessage
+import monster.hexe.schlummerfunk.protocol.FileReceiver
 import monster.hexe.schlummerfunk.protocol.Live
 import monster.hexe.schlummerfunk.protocol.MicMeter
 import monster.hexe.schlummerfunk.protocol.MotionDetector
+import monster.hexe.schlummerfunk.protocol.NoiseFilter
+import monster.hexe.schlummerfunk.protocol.NoiseGate
 import monster.hexe.schlummerfunk.protocol.PortMapper
 import monster.hexe.schlummerfunk.protocol.Role
 import monster.hexe.schlummerfunk.protocol.SILENCE_DB
 import monster.hexe.schlummerfunk.protocol.Signal
 import monster.hexe.schlummerfunk.protocol.Signaling
+import monster.hexe.schlummerfunk.protocol.SoundFile
 import monster.hexe.schlummerfunk.protocol.Want
+import monster.hexe.schlummerfunk.protocol.isWebLink
 import org.webrtc.AudioSource
 import org.webrtc.AudioTrack
 import org.webrtc.VideoFrame
@@ -59,9 +70,15 @@ class BabyMonitor(
     private val signaling: Signaling,
     private val networks: Networks,
     private val log: EventLog,
+    private val blobs: Blobs,
+    private val notifier: Notifier,
     private val changed: () -> Unit,
 ) : Monitor, Session.Listener {
-    private class Listener(val pair: StoredPair, val session: Session, val createdAt: Long) {
+    private inner class Listener(val pair: StoredPair, val session: Session, val createdAt: Long) {
+        val files = FileReceiver(blobs, { session.send(it) }, { it.kind == FileMessage.SOUND && it.size <= MonitorService.MAX_SOUND && store.data.files.size < MonitorService.MAX_SOUNDS }) { m ->
+            store.update { d -> d.copy(files = d.files.filter { it.id != m.id } + SoundFile(m.id, m.name.substringBeforeLast('.').ifEmpty { "?" })) }
+            sessions.values.forEach(::sendCaps)
+        }
         var sharedKey: String? = null
         var lastHeard = createdAt
         var remote: AudioTrack? = null
@@ -76,8 +93,24 @@ class BabyMonitor(
     private val recognizer = SoundRecognizer(context)
     private var levels = 0
     private var lastAudible = 0L
-    private val sound = SoundPlayer(context)
-    private val talkVolume = TalkVolume(context)
+    private val volume = MediaVolume(context)
+    private val sound = SoundPlayer(context, scope, volume) {
+        log.add(LogKind.SOUND_FAILED)
+        sessions.values.forEach { it.session.send(Ctl(Ctl.EVENT, name = "soundFailed")) }
+        changed()
+    }
+    /** For tests: the soothing sound really leaves this app. */
+    val soothes: Boolean get() = sound.audible
+
+    // Without a parent phone this phone listens itself, and calls or writes to somebody.
+    private var ownMicrophone: OwnMicrophone? = null
+    private var parentSeen = SystemClock.elapsedRealtime()
+    private var alone = false
+    private val gate = NoiseGate()
+    private val filter = NoiseFilter()
+    private val escalation = Escalation()
+    private val ownBattery = BatteryWatch()
+    private var wasInCall = false
     /** What this phone plays: the voice of the parents. */
     private val played = MicMeter { SystemClock.elapsedRealtime() }
     var playedLevel = SILENCE_DB
@@ -139,8 +172,10 @@ class BabyMonitor(
     override fun stop(byUser: Boolean) {
         sessions.values.forEach { it.session.send(Signal(Signal.BYE, 1, 1, it.session.sid, it.session.peerSid, why = Signal.BY_USER.takeIf { byUser })) }
         tearDown()
-        talkVolume.off()
+        volume.talk = false
         sound.stop()
+        ownMicrophone?.stop()
+        ownMicrophone = null
         recognizer.close()
         val m = mapper
         router.execute { m?.closeAll() }
@@ -151,6 +186,7 @@ class BabyMonitor(
         val l = sessions.remove(id) ?: return
         Diag.log("session with parent closed: $why")
         if (l.announced) log.add(LogKind.LEFT, l.pair.name)
+        l.files.close()
         l.session.close()
         onTalking()
         applyWants()
@@ -228,7 +264,7 @@ class BabyMonitor(
             beat++
             val status = mic.status()
             // After a failure it must have delivered something before it counts as repaired.
-            val ok = if (sessions.values.none { it.session.connected }) micWasOk else status == MicMeter.Status.OK && (micWasOk || mic.proven)
+            val ok = if (sessions.values.none { it.session.connected } && ownMicrophone == null || notifier.inCall) micWasOk else status == MicMeter.Status.OK && (micWasOk || mic.proven)
             if (ok != micWasOk) {
                 micWasOk = ok
                 if (!ok) log.add(LogKind.MIC_FAILED, detail = status.name)
@@ -248,6 +284,8 @@ class BabyMonitor(
             if (!ok && status != MicMeter.Status.OK && (lastRebuild == 0L || now - lastRebuild > if (status == MicMeter.Status.DEAD) 60_000 else 300_000)) {
                 Diag.log("microphone is $status, starting audio again")
                 lastRebuild = now
+                ownMicrophone?.stop() // the next tick starts it again
+                ownMicrophone = null
                 tearDown()
                 build()
             }
@@ -257,10 +295,54 @@ class BabyMonitor(
             .forEach { drop(it, "silent") }
         candidates.filterValues { now - it.createdAt > 30_000 }.keys.toList().forEach(::dropCandidate)
         if (sound.tick(now)) changed()
+        watchAlone(now)
         if (mapper != null && now - lastRenewal > 30 * 60_000) {
             lastRenewal = now
             val m = mapper
             router.execute { m?.renew() }
+        }
+    }
+
+    private fun watchAlone(now: Long) {
+        val reach = settings.reach
+        val connected = sessions.values.any { it.session.connected }
+        if (connected) parentSeen = now
+        val unpaired = store.data.pairs.none { it.role == Role.BABY }
+        val calling = notifier.inCall
+        if (wasInCall && !calling) mic.reset() // Android had muted it
+        wasInCall = calling
+
+        val listen = reach.ready && !connected && (unpaired || now - parentSeen > 5_000)
+        if (listen && ownMicrophone == null) {
+            mic.reset()
+            ownMicrophone = OwnMicrophone { pcm, rate, channels ->
+                mic.onSamples(pcm, rate, channels)
+                recognizer.window.onSamples(pcm, rate, channels)
+            }
+        } else if (!listen) {
+            ownMicrophone?.stop()
+            ownMicrophone = null
+        }
+
+        val delay = reach.delayMinutes * 60_000L
+        val before = alone
+        alone = listen && (unpaired || now - parentSeen >= delay)
+        if (alone != before) changed()
+        val reason = when {
+            !alone || calling -> null
+            gate.open && gate.alerted -> AlarmReason.NOISE
+            !micWasOk -> AlarmReason.MICROPHONE
+            else -> null
+        }
+        // The noise itself has lasted a while already, and the parent phone was missing long enough.
+        escalation.update(now, reason != null, 0, reach.repeatMinutes * 60_000L)?.let { round -> tell(reason!!, round) }
+        if (ticks % 4 == 0 && ownBattery.update(power.percent, power.charging) && alone) tell(AlarmReason.BABY_BATTERY, 0)
+    }
+
+    private fun tell(reason: AlarmReason, round: Int) {
+        val text = context.getString(MonitorService.alarmText(reason))
+        notifier.send(settings.reach, "schlummerfunk: ${settings.babyName.ifEmpty { settings.deviceName }}: $text", round) { ok ->
+            if (!ok) escalation.failed(SystemClock.elapsedRealtime())
         }
     }
 
@@ -273,11 +355,16 @@ class BabyMonitor(
         val before = lastAudible
         if (level > AUDIBLE_DB) lastAudible = now
         // One more second after the last sound, so that the model hears all of it.
-        if (now - lastAudible < 1200 && sessions.isNotEmpty()) {
+        if (now - lastAudible < 1200 && (sessions.isNotEmpty() || alone && settings.filterOthers)) {
             if (now - before > 2000) recognizer.quiet()
             if (++levels % 2 == 0) recognizer.listen()
         }
         val verdict = recognizer.verdict()
+        if (ownMicrophone != null) {
+            val threshold = NoiseGate.threshold(settings.sensitivity)
+            val counts = if (settings.filterOthers) filter.counts(now, level >= threshold, verdict) else level >= threshold
+            gate.onLevel(now, if (counts) maxOf(level, threshold) else SILENCE_DB, threshold)
+        }
         val message = Live(Live.LEVEL, db = level, snd = verdict?.kind?.id, oth = true.takeIf { verdict?.other == true })
         sessions.values.forEach { it.session.send(message) }
     }
@@ -394,7 +481,9 @@ class BabyMonitor(
 
     private fun sendCaps(l: Listener) {
         l.sharedKey = workingRelayKey(l)
-        l.session.send(Ctl(Ctl.CAPS, videoAllowed = videoAllowed, hasFile = settings.soundFile.isNotEmpty(), relayKey = l.sharedKey))
+        l.session.send(Ctl(Ctl.CAPS, videoAllowed = videoAllowed, hasFile = settings.soundFile.isNotEmpty(), relayKey = l.sharedKey,
+            name = settings.babyName.ifEmpty { null }, symbol = settings.babySymbol.ifEmpty { null }, photo = settings.babyPhoto.ifEmpty { null },
+            files = store.data.files))
     }
 
     override fun onCtl(session: Session, message: Ctl) {
@@ -414,10 +503,33 @@ class BabyMonitor(
                 changed()
             }
             Ctl.SOUND -> {
-                if (message.on == true) sound.play(message.name ?: "white", message.volume ?: 50, message.minutes ?: 0,
-                    settings.soundFile, SystemClock.elapsedRealtime())
-                else sound.stop()
+                val name = message.name ?: "white"
+                val source = when (name) {
+                    "app" -> SoundPlayer.Source.App
+                    "link" -> message.link?.takeIf(::isWebLink)?.let(SoundPlayer.Source::Link)
+                    "file" -> (if (message.file == null) settings.soundFile.ifEmpty { null }?.let(Uri::parse)
+                        else store.data.files.find { it.id == message.file }?.let { Uri.fromFile(blobs.file(it.id)) })?.let(SoundPlayer.Source::File)
+                    else -> SoundPlayer.Source.Noise(name)
+                }
+                when {
+                    message.on != true -> sound.stop()
+                    name == "next" -> sound.next()
+                    source == null -> session.send(Ctl(Ctl.EVENT, name = "soundFailed"))
+                    else -> sound.play(source, message.volume ?: 50, message.minutes ?: 0, SystemClock.elapsedRealtime())
+                }
                 changed()
+            }
+            Ctl.GET -> settings.babyPhoto.takeIf { it == message.file && blobs.has(it) }?.let {
+                val file = blobs.file(it)
+                session.sendFile(FileMessage(FileMessage.FILE, it, FileMessage.PHOTO, size = file.length()), file)
+            }
+            Ctl.DELETE -> {
+                val id = message.file ?: return
+                if (store.data.files.none { it.id == id }) return
+                sound.stop()
+                blobs.delete(id)
+                store.update { d -> d.copy(files = d.files.filter { it.id != id }) }
+                sessions.values.forEach(::sendCaps)
             }
         }
     }
@@ -425,9 +537,16 @@ class BabyMonitor(
     private fun onTalking() {
         if (sessions.values.any { it.talking }) {
             loudest = SILENCE_DB
-            talkVolume.on()
-        } else if (talkVolume.off()) Diag.log("a parent has spoken, loudest $loudest dB")
+            volume.talk = true
+        } else if (volume.talk) {
+            volume.talk = false
+            Diag.log("a parent has spoken, loudest $loudest dB")
+        }
+        sound.ducked = volume.talk
     }
+
+    override fun onFile(session: Session, message: FileMessage) { of(session)?.files?.onMessage(message) }
+    override fun onFileData(session: Session, data: ByteArray) { of(session)?.files?.onData(data) }
 
     override fun onTracks(session: Session, audio: AudioTrack?, video: VideoTrack?) {}
 
@@ -457,7 +576,7 @@ class BabyMonitor(
 
     override fun fill(state: UiState) = state.copy(
         listeners = sessions.values.filter { it.session.connected }.map { ListenerState(it.pair.id, it.pair.name, it.route, it.watching, it.talking) },
-        micLevel = level.takeIf { sessions.values.any { it.session.connected } },
+        micLevel = level.takeIf { ownMicrophone != null || sessions.values.any { it.session.connected } }, alone = alone,
         micOk = micWasOk, cameraOn = cameraConfig != null, soundOn = sound.on, hot = power.hot,
     )
 }

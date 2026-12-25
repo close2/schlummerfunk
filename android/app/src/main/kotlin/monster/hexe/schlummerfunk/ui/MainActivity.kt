@@ -84,7 +84,7 @@ import monster.hexe.schlummerfunk.monitor.readPower
 import monster.hexe.schlummerfunk.protocol.LinkHealth
 import monster.hexe.schlummerfunk.protocol.Role
 
-private enum class Screen { HOME, PAIR, SETTINGS, CHECK, LOG }
+private enum class Screen { HOME, PAIR, SETTINGS, CHECK, LOG, REACH }
 
 class MainActivity : ComponentActivity() {
     private lateinit var client: Client
@@ -152,7 +152,8 @@ class MainActivity : ComponentActivity() {
     private fun requestPermission(p: String) {
         if (shouldShowRequestPermissionRationale(p) || !getPreferences(MODE_PRIVATE).getBoolean(p, false)) {
             getPreferences(MODE_PRIVATE).edit().putBoolean(p, true).apply()
-            permissions.launch(arrayOf(p))
+            // Both belong together for the user: calling, and ending a call that a mailbox has taken.
+            permissions.launch(if (p == Manifest.permission.CALL_PHONE) arrayOf(p, Manifest.permission.ANSWER_PHONE_CALLS) else arrayOf(p))
         } else open(this, Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
     }
 
@@ -199,13 +200,15 @@ class MainActivity : ComponentActivity() {
                         Screen.PAIR -> if (state.role == Role.BABY) R.string.pair_add_parent else R.string.pair_add_baby
                         Screen.SETTINGS -> R.string.settings
                         Screen.CHECK -> R.string.check
+                        Screen.REACH -> R.string.reach
                         else -> R.string.log
                     }), style = MaterialTheme.typography.titleLarge)
                 }
                 when (screen) {
                     Screen.HOME -> if (state.role == null) Welcome() else Home(state, { screen = it }) { dark = true }
                     Screen.PAIR -> PairScreen(state, client) { client.send(Command.EndPairing); screen = Screen.HOME }
-                    Screen.SETTINGS -> SettingsScreen(state, client)
+                    Screen.SETTINGS -> SettingsScreen(state, client) { screen = Screen.REACH }
+                    Screen.REACH -> ReachScreen(state, client, ::requestPermission)
                     Screen.CHECK -> CheckScreen(state, client, ::requestPermission)
                     Screen.LOG -> LogScreen(client)
                 }
@@ -236,6 +239,7 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun Home(state: UiState, go: (Screen) -> Unit, darken: () -> Unit) {
         var stopping by remember { mutableStateOf(false) }
+        var editing by rememberSaveable { mutableStateOf(false) }
         val baby = state.role == Role.BABY
         val pairs = state.pairs.filter { it.role == state.role }
         Row(Modifier.padding(vertical = 8.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
@@ -255,16 +259,33 @@ class MainActivity : ComponentActivity() {
             // Settings change outside of the app.
             val round by produceState(0) { while (true) { delay(1000); value++ } }
             val problems = remember(round, state) { checks(this, state) }.filter { !it.ok && it.title != R.string.check_connection }
-            if (pairs.isNotEmpty()) Button({ if (problems.any { it.required && it.permission == null }) go(Screen.CHECK) else start(true) },
+            if (pairs.isNotEmpty() || baby && state.settings.reach.ready) Button({ if (problems.any { it.required && it.permission == null }) go(Screen.CHECK) else start(true) },
                 Modifier.fillMaxWidth().padding(vertical = 8.dp).heightIn(min = 88.dp), shape = RoundedCornerShape(32.dp)) { Text(stringResource(R.string.start), style = MaterialTheme.typography.headlineSmall) }
             if (problems.isNotEmpty()) Section { problems.forEach { CheckRow(it, ::requestPermission) } }
         }
         if (pairs.isEmpty()) Text(stringResource(if (baby) R.string.first_baby else R.string.first_parent), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (baby) Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(MaterialTheme.colorScheme.surfaceContainer).clickable { editing = true }.padding(16.dp),
+            Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
+            Avatar(state.settings.babySymbol, state.settings.babyPhoto, 56.dp)
+            Column {
+                Text(state.settings.babyName.ifEmpty { stringResource(R.string.baby_profile) }, style = MaterialTheme.typography.titleMedium)
+                Small(stringResource(R.string.baby_profile_text))
+            }
+        }
+        if (editing) ProfileDialog(state.settings.babyName, state.settings.babySymbol, state.settings.babyPhoto, { editing = false }) { n, s, p ->
+            client.send(Command.SetProfile(null, n, s, p))
+        }
         Section(stringResource(R.string.pairs)) {
             pairs.forEach { PairRow(it) }
             val text = stringResource(if (baby) R.string.pair_add_parent else R.string.pair_add_baby)
             if (pairs.isEmpty()) Button({ go(Screen.PAIR) }, Modifier.fillMaxWidth().heightIn(min = 56.dp)) { Text(text) }
             else TextButton({ go(Screen.PAIR) }) { Text(text) }
+        }
+        Section(stringResource(R.string.reach)) {
+            val reach = state.settings.reach
+            Small(if (reach.ready) (reach.contacts.map { it.name } + listOfNotNull(reach.telegramName.ifEmpty { null }, "ntfy".takeIf { reach.ntfyUrl.isNotEmpty() })).joinToString()
+                else stringResource(if (baby) R.string.reach_baby else R.string.reach_parent))
+            TextButton({ go(Screen.REACH) }) { Text(stringResource(R.string.reach_open)) }
         }
         Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp)) {
             for ((icon, text, target) in listOf(Triple(R.drawable.ic_good, R.string.check_short, Screen.CHECK), Triple(R.drawable.ic_history, R.string.log, Screen.LOG),
@@ -283,15 +304,18 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun PairRow(pair: PairInfo) {
         var removing by remember { mutableStateOf(false) }
+        var editing by rememberSaveable { mutableStateOf(false) }
+        if (editing) ProfileDialog(pair.name, pair.symbol, pair.photo, { editing = false }) { n, s, p -> client.send(Command.SetProfile(pair.id, n, s, p)) }
         var renaming by remember { mutableStateOf<String?>(null) }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             var menu by remember { mutableStateOf(false) }
-            Symbol(R.drawable.ic_phone, MaterialTheme.colorScheme.onSurfaceVariant)
+            if (pair.role == Role.PARENT) Avatar(pair.symbol, pair.photo, 36.dp) else Symbol(R.drawable.ic_phone, MaterialTheme.colorScheme.onSurfaceVariant)
             Text(pair.name, Modifier.weight(1f).padding(start = 12.dp))
             Box {
                 IconButton({ menu = true }) { Icon(painterResource(R.drawable.ic_menu), stringResource(R.string.more)) }
                 DropdownMenu(menu, { menu = false }) {
-                    DropdownMenuItem({ Text(stringResource(R.string.rename)) }, { menu = false; renaming = pair.name })
+                    if (pair.role == Role.PARENT) DropdownMenuItem({ Text(stringResource(R.string.baby_profile)) }, { menu = false; editing = true })
+                    else DropdownMenuItem({ Text(stringResource(R.string.rename)) }, { menu = false; renaming = pair.name })
                     DropdownMenuItem({ Text(stringResource(R.string.remove)) }, { menu = false; removing = true })
                 }
             }
@@ -325,7 +349,7 @@ class MainActivity : ComponentActivity() {
         // Moves so that the text does not burn into the screen.
         LaunchedEffect(Unit) { while (true) { x = Random.nextFloat() - 0.5f; y = Random.nextFloat() - 0.5f; delay(60_000) } }
         val health = state.babies.maxOfOrNull { it.health } ?: LinkHealth.WAITING
-        val good = if (state.role == Role.BABY) state.micOk && state.listeners.isNotEmpty() else health == LinkHealth.OK
+        val good = if (state.role == Role.BABY) state.micOk && (state.listeners.isNotEmpty() || state.alone) else health == LinkHealth.OK
         BackHandler(onBack = wake)
         Box(Modifier.fillMaxSize().background(Color.Black).clickable(onClick = wake), contentAlignment = Alignment.Center) {
             val color = if (good && state.problems.isEmpty()) Color(0xFF3A5E47) else Color(0xFF8A6A28)

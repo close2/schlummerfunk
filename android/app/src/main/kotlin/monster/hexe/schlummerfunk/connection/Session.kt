@@ -1,12 +1,18 @@
 package monster.hexe.schlummerfunk.connection
 
+import java.io.File
+import java.io.IOException
 import java.nio.ByteBuffer
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import monster.hexe.schlummerfunk.common.Route
 import monster.hexe.schlummerfunk.monitor.Diag
 import monster.hexe.schlummerfunk.protocol.Ctl
+import monster.hexe.schlummerfunk.protocol.FileMessage
 import monster.hexe.schlummerfunk.protocol.IceServer
 import monster.hexe.schlummerfunk.protocol.Live
 import monster.hexe.schlummerfunk.protocol.PROTOCOL_MIN_VERSION
@@ -51,6 +57,8 @@ class Session(
         fun onState(session: Session, connected: Boolean, failed: Boolean)
         /** A UDP port of this phone in the local network, for the router. */
         fun onLocalPort(session: Session, port: Int) {}
+        fun onFile(session: Session, message: FileMessage) {}
+        fun onFileData(session: Session, data: ByteArray) {}
     }
 
     data class Stats(val audioPackets: Long, val route: Route, val rttMs: Int?, val lost: Long)
@@ -59,6 +67,8 @@ class Session(
         ?: rtc.factory.createPeerConnection(Rtc.configuration(emptyList()), this)) { "no peer connection" }
     private val live = channel("live", 0, reliable = false)
     private val ctl = channel("ctl", 1, reliable = true)
+    private val file = channel("file", 2, reliable = true)
+    private var sending: Job? = null
     private val sequence = SignalSequence()
     private var closed = false
     // Asking WebRTC for its transceivers disposes all objects it returned earlier, including those of addTransceiver.
@@ -102,9 +112,14 @@ class Session(
 
             override fun onMessage(buffer: DataChannel.Buffer) {
                 if (buffer.data.remaining() > 16_384) return
+                if (label == "file" && buffer.binary) {
+                    val data = ByteArray(buffer.data.remaining()).also { buffer.data.get(it) }
+                    return post { listener.onFileData(this@Session, data) }
+                }
                 val text = ByteArray(buffer.data.remaining()).also { buffer.data.get(it) }.decodeToString()
                 post {
-                    if (label == "live") Wire.decode(Live.serializer(), text)?.let { listener.onLive(this@Session, it) }
+                    if (label == "file") Wire.decode(FileMessage.serializer(), text)?.let { listener.onFile(this@Session, it) }
+                    else if (label == "live") Wire.decode(Live.serializer(), text)?.let { listener.onLive(this@Session, it) }
                     else Wire.decode(Ctl.serializer(), text)?.let { listener.onCtl(this@Session, it) }
                 }
             }
@@ -121,6 +136,36 @@ class Session(
 
     fun send(signal: Signal) = listener.send(this, sequence.number(signal))
     fun send(message: Live) = send(live, Wire.json.encodeToString(Live.serializer(), message))
+    fun send(message: FileMessage) = send(file, Wire.json.encodeToString(FileMessage.serializer(), message))
+
+    /** Slowly enough that sound and heartbeat are not held up. The other phone answers when it is complete. */
+    fun sendFile(message: FileMessage, from: File, progress: (Int) -> Unit = {}) {
+        sending?.cancel()
+        sending = scope.launch {
+            try {
+                val input = withContext(Dispatchers.IO) { from.inputStream() }
+                input.use {
+                    if (closed) return@launch
+                    send(message)
+                    val block = ByteArray(64 * 1024)
+                    var sent = 0L
+                    while (true) {
+                        val n = withContext(Dispatchers.IO) { input.read(block) }
+                        if (n <= 0) return@launch
+                        for (at in 0 until n step 16_000) {
+                            // Checked again after every pause: a closed channel must not be touched.
+                            while (!closed && file.bufferedAmount() > 128 * 1024) delay(20)
+                            if (closed || file.state() != DataChannel.State.OPEN) return@launch
+                            file.send(DataChannel.Buffer(ByteBuffer.wrap(block, at, minOf(16_000, n - at)).slice(), true))
+                        }
+                        sent += n
+                        progress((sent * 100 / message.size).toInt())
+                    }
+                }
+            } catch (e: IOException) { Diag.log("file cannot be sent: ${e.javaClass.simpleName}") }
+        }
+    }
+
     fun send(message: Ctl) = send(ctl, Wire.json.encodeToString(Ctl.serializer(), message))
 
     private fun send(channel: DataChannel, text: String) {
@@ -308,8 +353,11 @@ class Session(
         closed = true
         live.unregisterObserver()
         ctl.unregisterObserver()
+        file.unregisterObserver()
+        sending?.cancel()
         live.dispose()
         ctl.dispose()
+        file.dispose()
         pc.dispose()
     }
 

@@ -35,6 +35,18 @@ If the system ends the parent app, Android usually starts it again within second
 system alarm manager starts it after at most 90 seconds, later if exact alarms are not allowed. If Android forbids starting, a
 notification chimes until somebody taps it. This needs the exception from battery optimisation to be reliable.
 
+## Calling and writing
+
+If nobody silences the alarm on the parent phone for some minutes, it calls or writes to somebody else. The baby phone does the same if it gets loud, its
+microphone fails or its battery runs low while no parent phone is connected, also if none was ever paired. Attempts are at least some minutes apart, rare after the sixth,
+and call one person after the other. Ways: phone call on loudspeaker, SMS, Telegram bot, ntfy, own signal-cli server.
+The parent phone cannot tell whether somebody has answered, so it goes on until the alarm is silenced or over.
+
+## Other music apps
+
+Spotify, YouTube and Audible neither allow nor offer to send their sound to another phone. So the baby phone plays them itself, with its own apps:
+the parent phone presses "play", "pause" and "next", or opens a shared link there.
+
 ## Noise filter
 
 Off until the parents switch it on. The baby phone names sounds with the YAMNet model; the parent phone shows them.

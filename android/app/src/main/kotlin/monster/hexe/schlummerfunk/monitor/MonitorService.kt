@@ -43,6 +43,7 @@ import monster.hexe.schlummerfunk.common.PairingState
 import monster.hexe.schlummerfunk.common.UiState
 import monster.hexe.schlummerfunk.connection.LanAddress
 import monster.hexe.schlummerfunk.protocol.AlarmReason
+import monster.hexe.schlummerfunk.protocol.Blobs
 import monster.hexe.schlummerfunk.protocol.Invite
 import monster.hexe.schlummerfunk.protocol.LinkHealth
 import monster.hexe.schlummerfunk.protocol.PairKeys
@@ -65,6 +66,8 @@ class MonitorService : Service(), Signaling.Listener {
     private lateinit var watchdog: Watchdog
     private lateinit var networks: Networks
     private lateinit var discovery: Discovery
+    private lateinit var blobs: Blobs
+    private lateinit var notifier: Notifier
     private val listeners = RemoteCallbackList<IMonitorListener>()
 
     // Used on the monitor thread only.
@@ -90,6 +93,9 @@ class MonitorService : Service(), Signaling.Listener {
             CoroutineExceptionHandler { _, e -> Diag.log("error: ${e.stackTraceToString().take(1500)}") }) // one bad message must not end the night
         store = Store(this)
         log = EventLog(this)
+        notifier = Notifier(this, scope, log)
+        blobs = blobs(this)
+        if (!store.unreadable) store.data.let { d -> blobs.keepOnly((d.files.map { it.id } + d.pairs.map { it.photo } + d.settings.babyPhoto).toSet()) }
         awake = Awake(this)
         watchdog = Watchdog(this)
         networks = Networks(this, scope, ::onNetworkChange)
@@ -180,8 +186,8 @@ class MonitorService : Service(), Signaling.Listener {
         store.update { it.copy(running = true) }
         awake.on()
         val s = openSignaling(role)
-        val m = if (role == Role.BABY) BabyMonitor(this, scope, store, s, networks, log) { dirty = true }
-            else ParentMonitor(this, scope, store, s, log, resumed) { dirty = true }
+        val m = if (role == Role.BABY) BabyMonitor(this, scope, store, s, networks, log, blobs, notifier) { dirty = true }
+            else ParentMonitor(this, scope, store, s, log, blobs, notifier, resumed) { dirty = true }
         monitor = m
         log.add(LogKind.STARTED)
         m.start()
@@ -347,13 +353,23 @@ class MonitorService : Service(), Signaling.Listener {
                 monitor?.onPairsChanged()
             }
             is Command.RenamePair -> store.update { d ->
-                d.copy(pairs = d.pairs.map { if (it.id == command.id) it.copy(name = command.name.trim().take(40).ifEmpty { it.name }) else it })
+                d.copy(pairs = d.pairs.map { if (it.id == command.id) it.copy(name = command.name.trim().take(40).ifEmpty { it.name }, ownProfile = true) else it })
             }
             is Command.SetWant -> parent?.setWant(command.id, command.want) ?: store.update { d ->
                 d.copy(pairs = d.pairs.map { if (it.id == command.id) it.copy(want = command.want) else it })
             }
             is Command.Talk -> parent?.talk(command.id, command.on)
-            is Command.Sound -> parent?.sound(command.id, command.on, command.name, command.volume, command.minutes)
+            is Command.Sound -> parent?.sound(command.id, command.on, command.name, command.volume, command.minutes, command.file, command.link)
+            is Command.SendFile -> parent?.sendFile(command.id, Uri.parse(command.uri), command.name)
+            is Command.DeleteFile -> parent?.deleteFile(command.id, command.file)
+            is Command.SetProfile -> {
+                val name = command.name.trim().take(40)
+                if (command.id == null) store.update { it.copy(settings = it.settings.copy(babyName = name, babySymbol = command.symbol, babyPhoto = command.photo)) }
+                else store.update { d -> d.copy(pairs = d.pairs.map {
+                    if (it.id == command.id) it.copy(name = name.ifEmpty { it.name }, symbol = command.symbol, photo = command.photo, ownProfile = true) else it }) }
+                monitor?.onSettings(store.data.settings)
+            }
+            is Command.TestReach -> notifier.send(store.data.settings.reach, getString(R.string.reach_test_text, store.data.settings.deviceName), 0, command.channel) { dirty = true }
             is Command.TestAlarm -> parent?.testAlarm(command.on) ?: testAlarm(command.on)
         }
     }
@@ -443,7 +459,8 @@ class MonitorService : Service(), Signaling.Listener {
         val own = d.pairs.filter { it.role == d.role && it.server.isNotEmpty() }
         val base = UiState(
             loaded = true, role = d.role, running = monitor != null, settings = d.settings,
-            pairs = d.pairs.map { PairInfo(it.id, it.name, it.role, it.server, it.relayKey.isNotEmpty(), it.want) },
+            pairs = d.pairs.map { PairInfo(it.id, it.name, it.role, it.server, it.relayKey.isNotEmpty(), it.want, it.symbol, it.photo) },
+            reached = notifier.results,
             pairing = pairing?.state ?: pairingError, relayKeyRejected = relayKeyRejected && own.none { s?.hasRelay(it.id) == true },
             serverConnected = if (s != null && monitor != null) own
                 .takeIf { it.isNotEmpty() }?.all { s.serverConnected(it.id) } else null,
@@ -513,6 +530,7 @@ class MonitorService : Service(), Signaling.Listener {
         val text = if (role == Role.BABY) {
             when {
                 !state.micOk -> getString(R.string.status_mic_failed)
+                state.alone -> getString(R.string.status_baby_alone)
                 state.listeners.isEmpty() -> getString(R.string.status_baby_waiting)
                 else -> getString(R.string.status_baby_listening, state.listeners.joinToString { it.name })
             }
@@ -562,6 +580,12 @@ class MonitorService : Service(), Signaling.Listener {
         private const val ACTION_RESUME = "resume"
         private const val EXTRA_WATCHDOG = "watchdog"
         const val MAX_PAIRS = 4
+        const val MAX_SOUND = 300_000_000L
+        const val MAX_SOUNDS = 30
+        const val MAX_PHOTO = 300_000L
+
+        /** Sounds and photos. Both processes use them. */
+        fun blobs(context: Context) = Blobs(java.io.File(context.filesDir, "blobs"))
         private const val CHANNEL_STATUS = "status"
         private const val CHANNEL_ALARM = "alarm"
         // Android remembers the sound of a channel forever, so a new sound needs a new name.

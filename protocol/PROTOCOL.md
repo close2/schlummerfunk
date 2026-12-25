@@ -57,7 +57,7 @@ the envelope, so the server cannot get between the devices.
 
 ## Data channels
 
-Both are pre-negotiated. Messages are JSON with a kind `k`.
+All are pre-negotiated. Messages are JSON with a kind `k`.
 
 **`live`** (id 0, unordered, no retransmits)
 
@@ -72,9 +72,15 @@ Both are pre-negotiated. Messages are JSON with a kind `k`.
 |---|---|---|
 | `want` | parent → baby | complete wish: `video`, `motion`, `motionLevel`, `torch`, `boost`, `camera` (`back`, `front`) |
 | `talk` | parent → baby | `on` |
-| `sound` | parent → baby | `on`, `name` (`white`, `pink`, `brown`, `file`), `volume` 0–100, `minutes` (0 = endless) |
-| `caps` | baby → parent | `videoAllowed`, `hasFile`, `relayKey` (only one that the server accepts; the parent phone uses it if it has no working one) |
-| `event` | baby → parent | `name` (`motion`, `videoOff`) |
+| `sound` | parent → baby | `on`, `name` (`white`, `pink`, `brown`; `file`: the one with the id `file`, or else the one chosen on the baby phone; `app`: the music app that played last; `link`: opens the https address `link`; `next`: next song of the app), `volume` 0–100 percent of the phone's volume, `minutes` (0 = endless) |
+| `get` | parent → baby | asks for the photo with the id `file` |
+| `delete` | parent → baby | removes the stored sound `file` |
+| `caps` | baby → parent | `videoAllowed`, `hasFile`, `name` and `symbol` (an emoji) of the baby, `photo` (id), `files` (stored sounds: `id`, `name`; missing if none can be stored), `relayKey` (only one that the server accepts; the parent phone uses it if it has no working one) |
+| `event` | baby → parent | `name` (`motion`, `videoOff`, `soundFailed`) |
+
+**`file`** (id 2, reliable, ordered). A file is announced by the text `{"k":"file","id":…,"kind":"sound"|"photo","name":…,"size":…}`, followed by its
+content in binary messages of at most 16 000 bytes. The id is the SHA-256 of the content in lower-case hex. The receiver answers `{"k":"done","id":…,"ok":true}` when
+it is complete and correct, `false` if it was refused or damaged. One file at a time in each direction. A phone sends files only after `files` was present in `caps`, or if asked with `get`.
 
 ## Server connection
 

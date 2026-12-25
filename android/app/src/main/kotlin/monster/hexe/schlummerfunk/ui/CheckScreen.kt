@@ -90,6 +90,7 @@ fun checks(context: Context, state: UiState): List<Item> = buildList {
         add(Item(R.string.check_connection, R.string.health_waiting, state.babies.isNotEmpty() && state.babies.all { it.health == LinkHealth.OK },
             R.string.check_connection_text.takeIf { !state.running }))
     }
+    addAll(reachChecks(context, state.settings.reach))
     add(Item(R.string.check_charging, R.string.bad_charging, readPower(context).charging))
 }
 

@@ -52,6 +52,13 @@ import monster.hexe.schlummerfunk.protocol.toBase64
 import monster.hexe.schlummerfunk.ui.Client
 import monster.hexe.schlummerfunk.ui.MainActivity
 import kotlin.random.Random
+import monster.hexe.schlummerfunk.common.Channel
+import monster.hexe.schlummerfunk.common.Contact
+import monster.hexe.schlummerfunk.common.Reach
+import monster.hexe.schlummerfunk.common.Settings
+import monster.hexe.schlummerfunk.monitor.Notifier
+import monster.hexe.schlummerfunk.protocol.Blobs
+import kotlin.math.roundToInt
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -97,12 +104,22 @@ class EndToEndTest {
         fun state(): UiState = on { monitor!!.fill(UiState()) }
         val log = EventLog(context)
 
-        fun start(pair: StoredPair) = on {
-            store.update { it.copy(pairs = listOf(pair)) }
-            val m = if (role == Role.BABY) BabyMonitor(context, scope, store, signaling, Networks(context, scope) {}, log) {}
-                else ParentMonitor(context, scope, store, signaling, log) {}
+        val blobs = Blobs(File(context.filesDir, "blobs-$name").apply { deleteRecursively() })
+        val notifier = Notifier(context, scope, log)
+
+        /** Monitoring starts, with or without another phone. */
+        fun watch() = on {
+            val m = if (role == Role.BABY) BabyMonitor(context, scope, store, signaling, Networks(context, scope) {}, log, blobs, notifier) {}
+                else ParentMonitor(context, scope, store, signaling, log, blobs, notifier) {}
             monitor = m
             m.start()
+        }
+
+        fun set(change: (Settings) -> Settings) = on { store.update { it.copy(settings = change(it.settings)) }; monitor?.onSettings(store.data.settings) }
+
+        fun start(pair: StoredPair) = on {
+            store.update { it.copy(pairs = listOf(pair)) }
+            watch()
             signaling.add(pair.id, PairKeys(java.util.Base64.getDecoder().decode(pair.key)), pair.server, pair.relayKey.ifEmpty { null }, pair.lan.mapNotNull(::parseHostPort))
         }
 
@@ -140,7 +157,12 @@ class EndToEndTest {
         val label = context.getString(text)
         // A card's title can have the same text as its button; the button comes last.
         repeat(8) { attempt ->
-            val found = device.wait(Until.findObjects(By.text(label)), 10_000)?.lastOrNull()
+            var found = device.wait(Until.findObjects(By.text(label)), 5_000)?.lastOrNull()
+            val x = device.displayWidth / 2; val h = device.displayHeight
+            for (down in listOf(true, true, false, false, false)) if (found == null) { // further down or up on the page
+                device.swipe(x, if (down) h * 3 / 4 else h / 4, x, if (down) h / 4 else h * 3 / 4, 40)
+                found = device.wait(Until.findObjects(By.text(label)), 2_000)?.lastOrNull()
+            }
             assertNotNull("no \"$label\" on the screen", found)
             try {
                 return found!!.click()
@@ -240,7 +262,66 @@ class EndToEndTest {
         audio.setStreamVolume(AudioManager.STREAM_MUSIC, 5, 0)
         eventually("not muted any more") { parent.state().problems.isEmpty() }
 
-        parent.on { (parent.monitor as ParentMonitor).sound("p", true, "pink", 10, 0) }
+        // The media volume of the baby phone is often at zero. The rain must be heard nevertheless.
+        fun sound(on: Boolean, name: String, volume: Int = 40, file: String = "", link: String = "") =
+            parent.on { (parent.monitor as ParentMonitor).sound("p", on, name, volume, 0, file, link) }
+        fun soothes() = baby.on { (baby.monitor as BabyMonitor).soothes }
+        fun media() = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+        val loudest = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        audio.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0)
+        for (name in listOf("white", "pink", "brown")) {
+            sound(true, name)
+            eventually("$name plays") { soothes() && seen().soundOn && media() == (loudest * 0.4f).roundToInt() }
+        }
+        sound(true, "brown", 80)
+        eventually("louder") { media() == (loudest * 0.8f).roundToInt() }
+        sound(false, "brown")
+        eventually("silent again, with the old volume") { !soothes() && !seen().soundOn && media() == 0 }
+        audio.setStreamVolume(AudioManager.STREAM_MUSIC, 5, 0)
+
+        // A file of the parents.
+        val wav = File(context.cacheDir, "Song.wav").apply { writeBytes(wav(30)) }
+        parent.on { (parent.monitor as ParentMonitor).sendFile("p", android.net.Uri.fromFile(wav), wav.name) }
+        eventually("file arrives") { seen().files?.singleOrNull()?.name == "Song" && seen().sending == null }
+        val song = seen().files!!.single().id
+        assertTrue("content", baby.blobs.file(song).readBytes().contentEquals(wav.readBytes()))
+        sound(true, "file", file = song)
+        eventually("file plays") { soothes() }
+        sound(false, "file")
+        eventually("file stops") { !soothes() }
+
+        // Another app with music, here a player of this test.
+        val other = android.media.MediaPlayer().apply { setDataSource(wav.path); isLooping = true; prepare() }
+        val session = android.media.session.MediaSession(context, "other")
+        try {
+            instrumentation.runOnMainSync {
+                session.setCallback(object : android.media.session.MediaSession.Callback() {
+                    override fun onPlay() { other.start() }
+                    override fun onPause() { other.pause() }
+                })
+                session.setPlaybackState(android.media.session.PlaybackState.Builder().setState(android.media.session.PlaybackState.STATE_PAUSED, 0, 1f)
+                    .setActions(android.media.session.PlaybackState.ACTION_PLAY or android.media.session.PlaybackState.ACTION_PAUSE).build())
+                session.isActive = true
+            }
+            sound(true, "app")
+            eventually("the other app plays") { other.isPlaying }
+            Thread.sleep(8000)
+            assertTrue("and is noticed", seen().soundOn && !seen().soundFailed)
+            sound(false, "app")
+            eventually("the other app stops") { !other.isPlaying }
+            instrumentation.runOnMainSync { session.isActive = false }
+        } finally { session.release(); other.release() }
+        sound(true, "link", link = "file:///sdcard/x")
+        eventually("only web links") { seen().soundFailed }
+        parent.on { (parent.monitor as ParentMonitor).deleteFile("p", song) }
+        eventually("file is gone") { seen().files!!.isEmpty() && !baby.blobs.has(song) }
+
+        // Name and picture.
+        val photo = baby.blobs.add(ByteArray(20_000) { it.toByte() }.inputStream(), 300_000)!!
+        baby.set { it.copy(babyName = "Mia", babySymbol = "🦊", babyPhoto = photo) }
+        eventually("name and picture") { seen().run { name == "Mia" && symbol == "🦊" && this.photo == photo } && parent.blobs.has(photo) }
+
+        sound(true, "pink", 10)
         eventually("sound plays") { baby.state().soundOn }
 
         baby.stop()
@@ -343,6 +424,89 @@ class EndToEndTest {
         eventually("right key") { state().relayAvailable && !state().relayKeyRejected }
         assertEquals("monitoring was never interrupted", LinkHealth.OK, state().babies.single().health)
         assertEquals("same pair", 1, state().pairs.size)
+    }
+
+    /** A quiet tone of some seconds. */
+    private fun wav(seconds: Int): ByteArray {
+        val data = ByteArray(44100 * 2 * seconds) { i -> if (i % 2 == 0) 0 else if (i / 2 % 100 < 50) 4 else -4 }
+        return java.nio.ByteBuffer.allocate(44 + data.size).order(java.nio.ByteOrder.LITTLE_ENDIAN).apply {
+            put("RIFF".toByteArray()); putInt(36 + data.size); put("WAVEfmt ".toByteArray()); putInt(16); putShort(1); putShort(1)
+            putInt(44100); putInt(88200); putShort(2); putShort(16); put("data".toByteArray()); putInt(data.size); put(data)
+        }.array()
+    }
+
+    /** A web service that notes every message. */
+    private class Inbox : AutoCloseable {
+        private val server = java.net.ServerSocket(0, 5, java.net.InetAddress.getByName("127.0.0.1"))
+        val url = "http://127.0.0.1:${server.localPort}/baby"
+        val messages = java.util.concurrent.CopyOnWriteArrayList<String>()
+        init {
+            kotlin.concurrent.thread {
+                try {
+                    while (true) server.accept().use { s ->
+                        val input = s.getInputStream().buffered()
+                        fun line() = buildString { while (true) { val c = input.read(); if (c < 0 || c == 10) break; if (c != 13) append(c.toChar()) } }
+                        var length = 0
+                        while (true) { val l = line(); if (l.isEmpty()) break; if (l.startsWith("Content-Length:", true)) length = l.substringAfter(':').trim().toInt() }
+                        messages += ByteArray(length) { input.read().toByte() }.decodeToString()
+                        s.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                    }
+                } catch (_: java.io.IOException) { } // closed
+            }
+        }
+        override fun close() = server.close()
+    }
+
+    /** No parent phone at all: the baby phone listens itself, writes and calls. */
+    @Test fun babyPhoneAlone() = Inbox().use { inbox ->
+        for (p in listOf(Manifest.permission.CALL_PHONE, Manifest.permission.SEND_SMS, Manifest.permission.ANSWER_PHONE_CALLS)) instrumentation.uiAutomation.grantRuntimePermission(context.packageName, p)
+        val baby = Phone(Role.BABY, "baby")
+        baby.set { it.copy(babyName = "Mia", reach = Reach(ntfyUrl = inbox.url)) }
+        baby.watch()
+        eventually("listens") { baby.state().run { alone && micLevel != null && micLevel < -40 } }
+        Thread.sleep(8000)
+        assertTrue("quiet: ${inbox.messages}", inbox.messages.isEmpty())
+        Rtc.babyVoice = { buffer -> for (i in 0 until buffer.capacity() / 2) { buffer.put(2 * i, 0); buffer.put(2 * i + 1, if (i % 16 < 8) 0x20 else 0xE0.toByte()) } }
+        eventually("message") { inbox.messages.isNotEmpty() }
+        assertTrue(inbox.messages[0], "Mia" in inbox.messages[0])
+        Thread.sleep(15_000)
+        assertEquals("not again at once", 1, inbox.messages.size)
+        baby.stop()
+
+        val telephony = context.getSystemService(android.telephony.TelephonyManager::class.java)
+        assumeTrue("no telephone", telephony.simState == android.telephony.TelephonyManager.SIM_STATE_READY)
+        val reach = Reach(contacts = listOf(Contact("Oma", "+1 555 1234567", call = true, sms = true)))
+        baby.on { baby.notifier.send(reach, "Test", 0, Channel.SMS) }
+        eventually("SMS", 70) { baby.notifier.results[Channel.SMS] == true }
+        baby.on { baby.notifier.send(reach, "Test", 0, Channel.CALL) }
+        eventually("calls") { baby.notifier.inCall }
+        screenshot("7-call")
+        @Suppress("DEPRECATION") context.getSystemService(android.telecom.TelecomManager::class.java).endCall()
+        eventually("call ends") { !baby.notifier.inCall }
+        assertEquals(true, baby.notifier.results[Channel.CALL])
+    }
+
+    /** The alarm rings on the parent phone, and nobody is there. */
+    @Test fun nobodySilencesTheAlarm() = Inbox().use { inbox ->
+        val baby = Phone(Role.BABY, "baby")
+        val parent = Phone(Role.PARENT, "parent")
+        val port = baby.on { baby.signaling.listen(0) }
+        val key = Crypto.randomBytes(32).toBase64()
+        parent.set { it.copy(reach = Reach(ntfyUrl = inbox.url, delayMinutes = 1, repeatMinutes = 1)) }
+        fun start() = baby.start(StoredPair("p", "Parent", Role.BABY, key, ""))
+        start()
+        parent.start(StoredPair("p", "Mia", Role.PARENT, key, "", lan = listOf("127.0.0.1:$port")))
+        eventually("connected") { parent.state().babies.single().health == LinkHealth.OK }
+        baby.stop()
+        eventually("alarm") { parent.state().ringing }
+        val rings = SystemClock.elapsedRealtime()
+        eventually("somebody else is told", 80) { inbox.messages.isNotEmpty() }
+        val took = SystemClock.elapsedRealtime() - rings
+        assertTrue("after $took ms", took in 55_000..70_000)
+        assertTrue(inbox.messages[0], "Mia" in inbox.messages[0])
+        parent.on { (parent.monitor as ParentMonitor).silence() }
+        Thread.sleep(65_000)
+        assertEquals("silenced: nobody else", 1, inbox.messages.size)
     }
 
     /** Android's audio service crashes now and then. WebRTC does not survive that by itself. */
@@ -470,6 +634,15 @@ class EndToEndTest {
         device.pressBack()
         tap(R.string.settings)
         screenshot("4b-settings")
+        device.pressBack()
+        client.send(Command.SetProfile(null, "Mia", "🦊", ""))
+        tap(R.string.baby_profile_text)
+        screenshot("4c-profile")
+        tap(R.string.cancel)
+        tap(R.string.reach_open)
+        client.send(Command.Save(client.state.value.settings.copy(reach = Reach(on = false, contacts = listOf(Contact("Oma", "+43 1 2345678"))))))
+        eventually("contact") { client.state.value.settings.reach.contacts.size == 1 }
+        screenshot("4d-reach")
         device.pressBack()
         tap(R.string.start)
         eventually("service runs") { client.state.value.running }

@@ -2,12 +2,17 @@ package monster.hexe.schlummerfunk.monitor
 
 import android.content.Context
 import android.os.SystemClock
+import android.net.Uri
 import android.view.Surface
+import java.io.IOException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.math.max
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import monster.hexe.schlummerfunk.R
 import monster.hexe.schlummerfunk.common.BabyState
 import monster.hexe.schlummerfunk.common.Heard
 import monster.hexe.schlummerfunk.common.LogKind
@@ -21,7 +26,11 @@ import monster.hexe.schlummerfunk.connection.Session
 import monster.hexe.schlummerfunk.protocol.AlarmBook
 import monster.hexe.schlummerfunk.protocol.AlarmReason
 import monster.hexe.schlummerfunk.protocol.BatteryWatch
+import monster.hexe.schlummerfunk.protocol.Blobs
 import monster.hexe.schlummerfunk.protocol.Ctl
+import monster.hexe.schlummerfunk.protocol.Escalation
+import monster.hexe.schlummerfunk.protocol.FileMessage
+import monster.hexe.schlummerfunk.protocol.FileReceiver
 import monster.hexe.schlummerfunk.protocol.LinkHealth
 import monster.hexe.schlummerfunk.protocol.LinkWatch
 import monster.hexe.schlummerfunk.protocol.Live
@@ -35,6 +44,7 @@ import monster.hexe.schlummerfunk.protocol.Role
 import monster.hexe.schlummerfunk.protocol.Signal
 import monster.hexe.schlummerfunk.protocol.SignalSequence
 import monster.hexe.schlummerfunk.protocol.Signaling
+import monster.hexe.schlummerfunk.protocol.SoundFile
 import monster.hexe.schlummerfunk.protocol.SoundKind
 import monster.hexe.schlummerfunk.protocol.Verdict
 import monster.hexe.schlummerfunk.protocol.Want
@@ -54,6 +64,8 @@ class ParentMonitor(
     private val store: Store,
     private val signaling: Signaling,
     private val log: EventLog,
+    private val blobs: Blobs,
+    private val notifier: Notifier,
     /** Continues after the system has ended the app: a missing connection is then never just a wrong setup. */
     private val resumed: Boolean = false,
     private val changed: () -> Unit,
@@ -78,6 +90,7 @@ class ParentMonitor(
     var ringing: List<Pair<String, AlarmReason>> = emptyList()
         private set
     private var testUntil = 0L
+    private val escalation = Escalation()
 
     private val settings get() = store.data.settings
 
@@ -156,6 +169,7 @@ class ParentMonitor(
     fun silence() {
         alarms.silence(SystemClock.elapsedRealtime())
         testUntil = 0
+        escalation.confirm()
         ring(SystemClock.elapsedRealtime())
         changed()
     }
@@ -184,9 +198,14 @@ class ParentMonitor(
 
     fun talk(id: String, on: Boolean) { babies[id]?.talk(on) }
 
-    fun sound(id: String, on: Boolean, name: String, volume: Int, minutes: Int) {
-        babies[id]?.session?.send(Ctl(Ctl.SOUND, on = on, name = name, volume = volume, minutes = minutes))
+    fun sound(id: String, on: Boolean, name: String, volume: Int, minutes: Int, file: String = "", link: String = "") {
+        val baby = babies[id] ?: return
+        baby.soundFailed = false
+        baby.session?.send(Ctl(Ctl.SOUND, on = on, name = name, volume = volume, minutes = minutes, file = file.ifEmpty { null }, link = link.ifEmpty { null }))
     }
+
+    fun sendFile(id: String, uri: Uri, name: String) { babies[id]?.sendFile(uri, name) }
+    fun deleteFile(id: String, file: String) { babies[id]?.session?.send(Ctl(Ctl.DELETE, file = file)) }
 
     /** Called from a binder thread; waits until the old surface is free. */
     fun setSurface(id: String, surface: Surface?) {
@@ -234,7 +253,20 @@ class ParentMonitor(
             alarms.set(key.first, key.second, false)
         }
         ring(now)
+        callForHelp(now)
         changed()
+    }
+
+    /** The alarm rings and nobody silences it: perhaps nobody is near this phone. */
+    private fun callForHelp(now: Long) {
+        val reach = settings.reach
+        val open = ringing.filter { it.second.urgent || it.second == AlarmReason.NOISE }
+        val round = escalation.update(now, reach.ready && open.isNotEmpty(), reach.delayMinutes * 60_000L, reach.repeatMinutes * 60_000L) ?: return
+        val (id, reason) = open.first()
+        val name = store.data.pairs.find { it.id == id }?.name ?: settings.deviceName
+        notifier.send(reach, "schlummerfunk: $name: ${context.getString(MonitorService.alarmText(reason))}. ${context.getString(R.string.reach_nobody)}", round) { ok ->
+            if (!ok) escalation.failed(SystemClock.elapsedRealtime())
+        }
     }
 
     private fun ring(now: Long) {
@@ -287,6 +319,60 @@ class ParentMonitor(
         private var outdated = false
         private var videoAllowed = false
         private var hasFile = false
+        private var stored: List<SoundFile>? = null
+        var soundFailed = false
+        private var sending: Int? = null
+        private var sendingId = ""
+        private val receiver = FileReceiver(blobs, { session?.send(it) }, { it.kind == FileMessage.PHOTO && it.size <= MonitorService.MAX_PHOTO }) { m ->
+            if (pair?.ownProfile == false) update { it.copy(photo = m.id) }
+        }
+
+        private fun update(change: (StoredPair) -> StoredPair) = store.update { d -> d.copy(pairs = d.pairs.map { if (it.id == id) change(it) else it }) }
+
+        /** Name and picture come from the baby phone, unless others were chosen here. */
+        private fun useProfile(message: Ctl) {
+            val old = pair ?: return
+            if (old.ownProfile) return
+            val name = message.name?.filterNot { it.isISOControl() }?.trim()?.take(40)
+            update { it.copy(name = if (name.isNullOrEmpty()) it.name else name, symbol = message.symbol?.take(16) ?: "", photo = if (message.photo == null) "" else it.photo) }
+            val photo = message.photo?.takeIf { it != old.photo } ?: return
+            if (blobs.has(photo)) update { it.copy(photo = photo) } else session?.send(Ctl(Ctl.GET, file = photo))
+        }
+
+        fun sendFile(uri: Uri, name: String) {
+            if (stored == null || sending in 0..100) return
+            sending = 0
+            changed()
+            scope.launch {
+                val blob = withContext(Dispatchers.IO) {
+                    try { context.contentResolver.openInputStream(uri)?.use { blobs.add(it, MonitorService.MAX_SOUND) } }
+                    catch (e: IOException) { null } catch (e: RuntimeException) { null } // not allowed any more
+                }
+                val s = session
+                if (blob == null || s == null || !s.controlOpen) {
+                    Diag.log("file not sent, readable=${blob != null}")
+                    blob?.let(blobs::delete)
+                    sending = -1
+                    return@launch changed()
+                }
+                sendingId = blob
+                val file = blobs.file(blob)
+                s.sendFile(FileMessage(FileMessage.FILE, blob, FileMessage.SOUND, name, file.length()), file) { sending = minOf(it, 99); changed() }
+            }
+        }
+
+        private fun sendingEnds(ok: Boolean) {
+            if (sendingId.isEmpty()) return
+            blobs.delete(sendingId)
+            sendingId = ""
+            sending = if (ok) null else -1
+            changed()
+        }
+
+        override fun onFile(session: Session, message: FileMessage) {
+            if (message.k == FileMessage.DONE) { if (message.id == sendingId) sendingEnds(message.ok) } else receiver.onMessage(message)
+        }
+        override fun onFileData(session: Session, data: ByteArray) = receiver.onData(data)
         var health = LinkHealth.WAITING
             private set
         private var everConnected = false
@@ -487,13 +573,16 @@ class ParentMonitor(
                 Ctl.CAPS -> {
                     videoAllowed = message.videoAllowed == true
                     hasFile = message.hasFile == true
+                    stored = message.files?.filter { Blobs.isId(it.id) }
                     message.relayKey?.let(::useRelayKey)
+                    useProfile(message)
                 }
                 Ctl.EVENT -> when (message.name) {
                     "motion" -> {
                         log.add(LogKind.MOTION, name)
                         raise(id, AlarmReason.MOTION, 30_000)
                     }
+                    "soundFailed" -> { soundFailed = true; log.add(LogKind.SOUND_FAILED, name) }
                     "videoOff" -> log.add(LogKind.VIDEO_OFF, name)
                 }
             }
@@ -606,6 +695,8 @@ class ParentMonitor(
             route = Route.NONE
             session?.close()
             session = null
+            receiver.close()
+            sendingEnds(false)
         }
 
         fun close() {
@@ -620,7 +711,7 @@ class ParentMonitor(
             return BabyState(id, name, health, if (watchedUntil > 0) ((now - watchedUntil) / 1000).toInt() else 0, route,
                 if (talkTrack != null) voiceLevel else level, talkTrack == null && gate.open, quietSince, lastNoise, sounds.toList(),
                 latest.bat, latest.chg, micOk, stopped, outdated, videoAllowed, latest.video == true, videoWidth, videoHeight,
-                latest.sound == true, hasFile, talkTrack != null)
+                latest.sound == true, hasFile, stored, soundFailed, sending, pair?.symbol.orEmpty(), pair?.photo.orEmpty(), talkTrack != null)
         }
     }
 }

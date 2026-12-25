@@ -1,7 +1,11 @@
 package monster.hexe.schlummerfunk.ui
 
+import android.provider.OpenableColumns
 import android.text.format.DateFormat
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
@@ -18,7 +22,9 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -51,6 +57,7 @@ import monster.hexe.schlummerfunk.protocol.LinkHealth
 import monster.hexe.schlummerfunk.protocol.NoiseGate
 import monster.hexe.schlummerfunk.protocol.SoundKind
 import monster.hexe.schlummerfunk.protocol.Want
+import monster.hexe.schlummerfunk.protocol.findWebLink
 
 @Composable
 fun routeText(route: Route) = stringResource(when (route) {
@@ -79,11 +86,12 @@ fun ServerLine(state: UiState) {
 
 @Composable
 fun BabyPhoneView(state: UiState) = Panel {
-    val good = state.micOk && state.listeners.isNotEmpty()
+    val good = state.micOk && (state.listeners.isNotEmpty() || state.alone)
     Orb(if (!state.micOk) Bad else if (good) Good else Warn, state.micLevel, false) {
         Symbol(if (state.micOk) R.drawable.ic_mic else R.drawable.ic_warning, if (!state.micOk) Bad else if (good) Good else Warn, 36.dp)
         Text(stringResource(when {
             !state.micOk -> R.string.status_mic_failed
+            state.alone -> R.string.baby_alone
             good -> R.string.baby_heard
             else -> R.string.baby_nobody
         }), Modifier.padding(top = 8.dp), style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
@@ -129,7 +137,10 @@ private fun BabyCard(baby: BabyState, settings: Settings, want: Want, client: Cl
     val connected = baby.health == LinkHealth.OK
     val color = if (baby.stopped) Warn else healthColor(baby.health)
     val threshold = NoiseGate.threshold(settings.sensitivity).takeIf { !baby.talking }
-    Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+    var editing by rememberSaveable(baby.id) { mutableStateOf(false) }
+    if (editing) ProfileDialog(baby.name, baby.symbol, baby.photo, { editing = false }) { n, s, p -> client.send(Command.SetProfile(baby.id, n, s, p)) }
+    Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+        Avatar(baby.symbol, baby.photo, 48.dp, Modifier.clickable { editing = true })
         Text(baby.name, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
         baby.battery?.let {
             val low = baby.charging != true && it <= 20
@@ -172,6 +183,7 @@ private fun BabyCard(baby: BabyState, settings: Settings, want: Want, client: Cl
         if (baby.sounds.isNotEmpty()) Group(R.string.heard) { HeardList(baby) }
         Group(R.string.sounds) { Sounds(baby, connected, client) }
         Group(R.string.playback) { Sensitivity(settings, client) }
+        Group(R.string.set_alarms) { AlarmTimes(settings, client) }
         Group(R.string.video) {
             if (baby.videoAllowed) {
                 Toggle(stringResource(R.string.front_camera), want.camera == "front") { set(want.copy(camera = if (it) "front" else "back")) }
@@ -289,21 +301,50 @@ private fun TalkButton(baby: BabyState, enabled: Boolean, client: Client, reques
 
 @Composable
 private fun Sounds(baby: BabyState, enabled: Boolean, client: Client) {
+    val context = LocalContext.current
     var name by rememberSaveable { mutableStateOf("white") }
     var volume by rememberSaveable { mutableIntStateOf(40) }
     var minutes by rememberSaveable { mutableIntStateOf(30) }
-    fun play() = client.send(Command.Sound(baby.id, true, name, volume, minutes))
+    var link by rememberSaveable { mutableStateOf("") }
+    val files = baby.files.orEmpty()
+    // The name of a stored file is "file:" and its id.
+    val file = name.removePrefix("file:").takeIf { name.startsWith("file:") }.orEmpty()
+    fun play() = client.send(Command.Sound(baby.id, true, if (file.isEmpty()) name else "file", volume, minutes, file, findWebLink(link).orEmpty().takeIf { name == "link" }.orEmpty()))
     Choice(listOfNotNull("white" to stringResource(R.string.sound_white), "pink" to stringResource(R.string.sound_pink),
-        "brown" to stringResource(R.string.sound_brown), ("file" to stringResource(R.string.sound_file)).takeIf { baby.hasSoundFile }), name) {
+        "brown" to stringResource(R.string.sound_brown), ("file" to stringResource(R.string.sound_file)).takeIf { baby.hasSoundFile }) +
+        files.map { "file:" + it.id to "♪ " + it.name.take(30) } +
+        (if (baby.files != null) listOf("app" to stringResource(R.string.sound_app), "link" to stringResource(R.string.sound_link)) else emptyList()), name) {
         name = it
-        if (baby.soundOn) play()
+        if (baby.soundOn && it != "link") play()
     }
+    if (name == "app") Small(stringResource(R.string.sound_app_text))
+    if (name == "link") OutlinedTextField(link, { link = it.take(2000) }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.sound_link_title)) },
+        supportingText = { Text(stringResource(R.string.sound_link_text)) }, singleLine = true, isError = link.isNotEmpty() && findWebLink(link) == null)
     val label = stringResource(R.string.sound_volume)
-    Slide({ "$label $it %" }, volume, 5..100, 5) { volume = it; if (baby.soundOn) play() }
+    Slide({ "$label $it %" }, volume, 5..100, 5) { volume = it; if (baby.soundOn && name != "link") play() }
     Choice(listOf(15, 30, 60, 0).map { it to if (it == 0) stringResource(R.string.sound_endless) else stringResource(R.string.sound_minutes, it) }, minutes) {
         minutes = it
-        if (baby.soundOn) play()
+        if (baby.soundOn && name != "link") play()
     }
-    if (baby.soundOn) OutlinedButton({ client.send(Command.Sound(baby.id, false, name, volume, minutes)) }) { Text(stringResource(R.string.stop)) }
-    else Button({ play() }, enabled = enabled) { Text(stringResource(R.string.play)) }
+    if (baby.soundFailed) Small(stringResource(if (name == "app" || name == "link") R.string.sound_app_failed else R.string.sound_failed), Bad)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (baby.soundOn) OutlinedButton({ client.send(Command.Sound(baby.id, false, name, volume, minutes)) }) { Text(stringResource(R.string.stop)) }
+        if (!baby.soundOn || name == "link") Button({ play() }, enabled = enabled && (name != "link" || findWebLink(link) != null)) { Text(stringResource(R.string.play)) }
+        if (baby.soundOn && name == "app") OutlinedButton({ client.send(Command.Sound(baby.id, true, "next", volume, minutes)) }) { Text(stringResource(R.string.sound_next)) }
+    }
+    Small(stringResource(R.string.sound_hint))
+    if (baby.files == null) return
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            val title = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "?"
+            client.send(Command.SendFile(baby.id, uri.toString(), title))
+        }
+    }
+    val sending = baby.sending
+    if (sending != null && sending >= 0) Text(stringResource(R.string.sound_sending, sending))
+    else Row {
+        TextButton({ pick.launch(arrayOf("audio/*")) }, enabled = enabled) { Text(stringResource(R.string.sound_send)) }
+        if (file.isNotEmpty()) TextButton({ client.send(Command.DeleteFile(baby.id, file)); name = "white" }, enabled = enabled) { Text(stringResource(R.string.remove)) }
+    }
+    if (sending == -1) Small(stringResource(R.string.sound_send_failed), Bad)
 }

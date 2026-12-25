@@ -89,6 +89,14 @@ data class Ctl(
     val videoAllowed: Boolean? = null,
     val hasFile: Boolean? = null,
     val relayKey: String? = null,
+    /** Pictogram and [Blobs] id of the baby's photo. */
+    val symbol: String? = null,
+    val photo: String? = null,
+    /** Sounds stored on the baby phone. Missing: it cannot store any. */
+    val files: List<SoundFile>? = null,
+    /** Id of a stored file. */
+    val file: String? = null,
+    val link: String? = null,
 ) {
     companion object {
         const val WANT = "want"
@@ -96,8 +104,15 @@ data class Ctl(
         const val SOUND = "sound"
         const val CAPS = "caps"
         const val EVENT = "event"
+        /** Send me the photo [file]. */
+        const val GET = "get"
+        /** Remove the sound [file]. */
+        const val DELETE = "delete"
     }
 }
+
+@Serializable
+data class SoundFile(val id: String, val name: String)
 
 /** What one parent phone wants from the camera of the baby phone. */
 @Serializable

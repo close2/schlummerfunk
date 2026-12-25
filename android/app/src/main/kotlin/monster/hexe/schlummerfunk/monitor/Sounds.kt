@@ -6,21 +6,17 @@ import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
-import android.media.MediaPlayer
 import android.media.VolumeShaper
-import android.net.Uri
 import android.os.VibrationAttributes
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
-import java.io.IOException
 import kotlin.math.PI
 import kotlin.math.exp
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
-import kotlin.random.Random
 import monster.hexe.schlummerfunk.common.Settings
 
 /** Rings without needing any file, network or ringtone setting. */
@@ -146,131 +142,5 @@ class Output(context: Context) {
     private companion object {
         val EXTERNAL = setOf(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_WIRED_HEADSET,
             AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_HEARING_AID, 26, 27) // BLE headset and speaker
-    }
-}
-
-/** Talking to the baby must be audible even if the media volume of the baby phone is at zero. */
-class TalkVolume(context: Context) {
-    private val audio = context.getSystemService(AudioManager::class.java)
-    private var on = false
-    private var before: Int? = null
-    private var raised = 0
-
-    fun on() {
-        if (on) return
-        on = true
-        val volume = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
-        raised = (audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC) * 0.4).roundToInt()
-        if (volume < raised) try {
-            audio.setStreamVolume(AudioManager.STREAM_MUSIC, raised, 0)
-            before = volume
-        } catch (e: SecurityException) {
-            Diag.log("cannot change the volume: ${e.message}")
-        }
-    }
-
-    /** Returns true if it was on. */
-    fun off(): Boolean {
-        if (!on) return false
-        on = false
-        // Not if somebody has changed it in the meantime.
-        before?.let { if (audio.getStreamVolume(AudioManager.STREAM_MUSIC) == raised) audio.setStreamVolume(AudioManager.STREAM_MUSIC, it, 0) }
-        before = null
-        return true
-    }
-}
-
-/** Soothing sounds on the baby phone: generated noise or one file of the user. */
-class SoundPlayer(private val context: Context) {
-    private var track: AudioTrack? = null
-    private var player: MediaPlayer? = null
-    private var until: Long? = null
-    val on: Boolean get() = track != null || player != null
-
-    private val attributes = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
-        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build()
-
-    fun play(name: String, volumePercent: Int, minutes: Int, file: String, now: Long) {
-        stop()
-        val volume = (volumePercent.coerceIn(0, 100) / 100f).let { it * it } // closer to how loudness is heard
-        until = if (minutes > 0) now + minutes * 60_000L else null
-        if (name == "file") {
-            if (file.isEmpty()) return
-            player = MediaPlayer().apply {
-                try {
-                    setAudioAttributes(attributes)
-                    setDataSource(context, Uri.parse(file))
-                    isLooping = true
-                    setVolume(volume, volume)
-                    setOnPreparedListener { it.start() }
-                    setOnErrorListener { _, what, _ -> Diag.log("sound file error $what"); false }
-                    prepareAsync()
-                } catch (e: IOException) {
-                    release(); player = null; Diag.log("sound file: ${e.javaClass.simpleName}")
-                    return
-                } catch (e: RuntimeException) { // not allowed, or not an address at all
-                    release(); player = null; Diag.log("sound file: ${e.javaClass.simpleName}")
-                    return
-                }
-            }
-            return
-        }
-        val pcm = noise(name)
-        track = try { AudioTrack.Builder().setAudioAttributes(attributes)
-            .setAudioFormat(AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(RATE)
-                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
-            .setTransferMode(AudioTrack.MODE_STATIC).setBufferSizeInBytes(pcm.size * 2).build().apply {
-                write(pcm, 0, pcm.size)
-                setLoopPoints(0, pcm.size, -1)
-                setVolume(volume)
-                play()
-            }
-        } catch (e: RuntimeException) {
-            Diag.log("soothing sound failed: $e")
-            null
-        }
-    }
-
-    /** Returns true if the timer has just switched the sound off. */
-    fun tick(now: Long): Boolean {
-        if (!on || now < (until ?: return false)) return false
-        stop()
-        return true
-    }
-
-    fun stop() {
-        track?.run { try { stop() } catch (_: IllegalStateException) { }; release() }
-        track = null
-        player?.release()
-        player = null
-        until = null
-    }
-
-    /** Ten seconds, with the end faded into the beginning so that the loop is not audible. */
-    private fun noise(name: String): ShortArray {
-        val fade = RATE / 2
-        val n = RATE * 10
-        val random = Random(1)
-        val raw = FloatArray(n + fade)
-        var b0 = 0f; var b1 = 0f; var b2 = 0f; var brown = 0f
-        for (i in raw.indices) {
-            val w = random.nextFloat() * 2 - 1
-            raw[i] = when (name) {
-                "pink" -> { b0 = 0.99765f * b0 + w * 0.0990460f; b1 = 0.96300f * b1 + w * 0.2965164f; b2 = 0.57000f * b2 + w * 1.0526913f; b0 + b1 + b2 + w * 0.1848f }
-                "brown" -> { brown = (brown + 0.02f * w) / 1.02f; brown }
-                else -> w
-            }
-        }
-        for (i in 0 until fade) {
-            val a = i.toFloat() / fade
-            raw[i] = raw[i] * kotlin.math.sqrt(a) + raw[n + i] * kotlin.math.sqrt(1 - a)
-        }
-        var peak = 0.001f
-        for (i in 0 until n) peak = maxOf(peak, kotlin.math.abs(raw[i]))
-        return ShortArray(n) { (raw[it] / peak * 26000).toInt().toShort() }
-    }
-
-    private companion object {
-        const val RATE = 44100
     }
 }

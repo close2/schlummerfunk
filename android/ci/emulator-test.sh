@@ -21,7 +21,7 @@ if [[ -n ${SF_SERVER_BINARY:-} ]]; then
   arguments=(-e server ws://127.0.0.1:8080 -e relayKey "$key")
 fi
 adb logcat -c
-timeout 1500 adb shell am instrument -w "${arguments[@]}" "$app.test/androidx.test.runner.AndroidJUnitRunner" | tee "$out/result.txt"
+timeout 1800 adb shell am instrument -w "${arguments[@]}" "$app.test/androidx.test.runner.AndroidJUnitRunner" | tee "$out/result.txt"
 adb logcat -d > "$out/logcat.txt"
 adb pull "/sdcard/Android/data/$app/files/screenshots" "$out/" || true
 adb exec-out run-as "$app" cat files/report/report.txt > "$out/report.txt" || true
