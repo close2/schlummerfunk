@@ -69,7 +69,8 @@ enum Crypto {
             if rounds > 1 {
                 for _ in 1..<rounds {
                     u = Data(HMAC<SHA256>.authenticationCode(for: u, using: key))
-                    u.withUnsafeBytes { p in for i in 0..<t.count { t[i] ^= p[i] } }
+                    let bytes = [UInt8](u)
+                    for i in 0..<t.count { t[i] ^= bytes[i] }
                 }
             }
             out.append(contentsOf: t)
