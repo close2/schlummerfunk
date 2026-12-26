@@ -1,0 +1,26 @@
+# Tests only. Nothing here can change the running service, and there is no access to Cloudflare to steal.
+name: cloudflare
+on:
+  push: { branches: [main, cloudflare], paths: ["cloudflare/**", "server/watch/**", "server/testdata/**", ".github/workflows/cloudflare.yml"] }
+  pull_request: { paths: ["cloudflare/**", "server/watch/**", "server/testdata/**"] }
+permissions: { contents: read }
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env: { WRANGLER_SEND_METRICS: "false" }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with: { node-version: 26 }
+      - run: cd cloudflare && npm ci --ignore-scripts
+      - run: cd cloudflare && npm test
+      - run: cd cloudflare && npx wrangler deploy --dry-run
+      - name: The page for browsers, in Chrome
+        run: CHROMIUM=google-chrome timeout 300 node server/testdata/watch.mjs "$PWD/cloudflare/test/as-server.js"
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with: { distribution: temurin, java-version: 21 }
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+      - run: $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --install "platforms;android-37.2" "build-tools;36.0.0" | tail -1
+      - name: The connection of the Android app
+        run: SF_TEST_SERVER_BINARY="$PWD/cloudflare/test/as-server.js" android/gradlew -p android :protocol:test

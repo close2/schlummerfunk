@@ -1,0 +1,35 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "schlummerfunk",
+  "main": "src/index.js",
+  // Cloudflare keeps the behaviour of this day forever. There is no need to change it.
+  "compatibility_date": "2026-12-17",
+
+  // The only way in. No second address at workers.dev, and none for previews.
+  "routes": [{ "pattern": "schlummerfunk.hexe.monster", "custom_domain": true }],
+  "workers_dev": false,
+  "preview_urls": false,
+
+  // The page for browsers. Without this block there is none.
+  "assets": { "directory": "public" },
+
+  "durable_objects": { "bindings": [{ "name": "HUB", "class_name": "Hub" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Hub"] }],
+
+  // New connections from one address in a minute, at each location of Cloudflare.
+  "ratelimits": [{ "name": "CONNECTS", "namespace_id": "4711", "simple": { "limit": 60, "period": 60 } }],
+
+  // Only errors of this service, which never contain addresses of phones. No log of requests.
+  "observability": { "logs": { "enabled": true, "invocation_logs": false } },
+
+  // README.md explains them. Secrets do not belong here.
+  "vars": {
+    "JURISDICTION": "eu",
+    "OTHER_SERVERS": "",
+    "RELAY_OPEN": "false",
+    "RELAY_MONTHLY_GB": "900",
+    "RELAY_OPEN_MONTHLY_GB": "700",
+    "RELAY_OPEN_PICTURE_GB": "600",
+    "RELAY_VIDEO_KBIT": "1000"
+  }
+}

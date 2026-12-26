@@ -9,3 +9,6 @@ local.properties
 .idea/
 /server/schlummerfunk-server
 /dist/
+node_modules/
+.wrangler/
+/cloudflare/secrets.env

@@ -19,9 +19,10 @@ Status: early development. Android first (10 or newer), iPhone planned.
 | Path | Content |
 |---|---|
 | [`android/`](android) | Android app (Kotlin, Compose, WebRTC) |
-| [`server/`](server) | Signaling, STUN and optional relay (Go) |
+| [`cloudflare/`](cloudflare) | What the phones need from the internet, on Cloudflare's services. The default server |
+| [`server/`](server) | The same as a program for your own server, with its own relay (Go) |
 | [`protocol/`](protocol) | Wire protocol and test vectors |
-| [`DEPLOY.md`](DEPLOY.md) | What the server expects from its environment |
+| [`DEPLOY.md`](DEPLOY.md) | What your own server expects from its environment |
 | [`docs/PLAN.md`](docs/PLAN.md) | Design and plan |
 | [`docs/TESTING.md`](docs/TESTING.md) | Overnight test checklist |
 
@@ -29,6 +30,7 @@ Status: early development. Android first (10 or newer), iPhone planned.
 
 ```sh
 cd server  && go test ./... && go build -o schlummerfunk-server .
+cd cloudflare && npm ci --ignore-scripts && npm test     # needs Node.js 22.19
 cd android && ./gradlew test assembleDebug     # needs JDK 21 and the Android SDK
 ```
 

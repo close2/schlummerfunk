@@ -1,0 +1,7 @@
+# Nothing from elsewhere: this page can see the child. no-transform keeps Cloudflare from adding scripts.
+/watch/*
+  Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' ws: wss:; media-src blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer
+  Cache-Control: no-cache, no-transform
+  Strict-Transport-Security: max-age=31536000
