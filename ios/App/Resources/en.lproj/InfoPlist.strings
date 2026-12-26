@@ -1,0 +1,3 @@
+"NSCameraUsageDescription" = "The baby phone sends its picture to the paired parent phones if they ask for it. The parent phone scans the code of the baby phone.";
+"NSLocalNetworkUsageDescription" = "The two phones find each other in your Wi-Fi, so that monitoring also works without internet.";
+"NSMicrophoneUsageDescription" = "The baby phone sends the sound of the room to the paired parent phones. The parent phone uses the microphone only while you hold “Hold to talk”.";

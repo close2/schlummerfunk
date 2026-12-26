@@ -1,0 +1,50 @@
+name: ios
+on:
+  push: { branches: [main, ios], paths: ["ios/**", "server/**", "protocol/**", ".github/workflows/ios.yml"] }
+  pull_request: { paths: ["ios/**", "server/**", "protocol/**"] }
+  workflow_dispatch:
+permissions: { contents: read }
+concurrency: { group: "ios-${{ github.ref }}", cancel-in-progress: true }
+jobs:
+  protocol:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with: { go-version-file: server/go.mod, cache-dependency-path: server/go.sum }
+      - run: cd server && go build -o "$RUNNER_TEMP/sfserver" .
+      - name: Protocol tests against the real server
+        run: |
+          cd ios/Protocol
+          set -o pipefail
+          SF_TEST_SERVER_BINARY="$RUNNER_TEMP/sfserver" swift test 2>&1 | tee "$RUNNER_TEMP/protocol-test.log" | grep -E "error:|passed|failed|skipped|Executed|Build complete"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with: { name: protocol-test-log, path: "${{ runner.temp }}/protocol-test.log" }
+  app:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Texts and project
+        run: |
+          python3 ios/tools/strings.py
+          python3 ios/tools/check_texts.py
+          brew install xcodegen
+          cd ios && xcodegen generate
+      - name: Build for the simulator
+        run: |
+          cd ios
+          xcodebuild -project Schlummerfunk.xcodeproj -scheme Schlummerfunk -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/derived" \
+            CODE_SIGNING_ALLOWED=NO build > "$RUNNER_TEMP/app-build.log" 2>&1 || {
+              grep -E "error:|error :" "$RUNNER_TEMP/app-build.log" | sed 's|.*/ios/||' | sort -u | head -150
+              tail -5 "$RUNNER_TEMP/app-build.log"
+              exit 1
+            }
+          grep -E "warning:" "$RUNNER_TEMP/app-build.log" | sed 's|.*/ios/||' | sort -u | head -60 || true
+          tail -3 "$RUNNER_TEMP/app-build.log"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with: { name: app-build-log, path: "${{ runner.temp }}/app-build.log" }

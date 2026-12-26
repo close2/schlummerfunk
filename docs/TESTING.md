@@ -71,3 +71,17 @@ Let it run for 10 hours. In the morning, on **both** phones: Settings → **Shar
 
 In the report of the parent phone search for `connection`, `tick failed`, `watchdog`, `service created`.
 Every 5 minutes there is a line with route, delay and lost packets.
+
+## iPhone
+
+The iPhone app has not run on a phone yet. With one iPhone only, start with the [test phone](../tools/testphone): a page in a browser
+that plays the other phone. Before a night, go through
+[what still has to be tried](../ios/README.md#what-still-has-to-be-tried) in this order, with the phones next to each other:
+
+1. Pair an iPhone with an Android phone, once in each role. Both must show the same six digits.
+2. Baby phone iPhone: the level on the parent phone follows a whisper. Lock the iPhone and wait five minutes: still does.
+3. Parent phone iPhone: lock it, wait five minutes, make noise at the baby phone. Then switch the baby phone to flight mode:
+   the warning and then the alarm must come, also with the iPhone's silent switch on.
+4. Swipe the app away on the parent iPhone while it is watching: about a minute later a message must ring.
+5. Call the baby iPhone from a third phone and hang up: the parent phone is told about the microphone, and the sound comes back afterwards.
+6. Share the technical report from the settings after anything unexpected.
