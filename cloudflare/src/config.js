@@ -30,6 +30,8 @@ const SETTINGS = {
   RELAY_MONTHLY_GB: ['900', whole(0, 1000000)],
   RELAY_OPEN_MONTHLY_GB: ['700', whole(0, 1000000)],
   RELAY_OPEN_PICTURE_GB: ['600', whole(0, 1000000)],
+  RELAY_DAILY_GB_PER_IP: ['30', whole(0, 1000000)],
+  RELAY_MAX_ADDRESSES: ['10000', whole(1, 100000)],
   RELAY_VIDEO_KBIT: ['1000', whole(0, 100000)],
 
   // Other addresses are for tests.
@@ -48,8 +50,8 @@ export function loadConfig(env) {
   if (c.relay) {
     if (!c.TURN_TOKEN) throw new Error('TURN_TOKEN is missing');
     if (!c.RELAY_OPEN && !c.RELAY_KEYS.length) throw new Error('nobody could use the relay: set RELAY_KEYS or RELAY_OPEN');
-    if ((c.RELAY_MONTHLY_GB || c.RELAY_OPEN && c.RELAY_OPEN_MONTHLY_GB) && !(c.ACCOUNT_ID && c.ANALYTICS_TOKEN))
-      throw new Error('a monthly limit needs ACCOUNT_ID and ANALYTICS_TOKEN');
+    if ((c.RELAY_MONTHLY_GB || c.RELAY_OPEN && (c.RELAY_OPEN_MONTHLY_GB || c.RELAY_DAILY_GB_PER_IP)) && !(c.ACCOUNT_ID && c.ANALYTICS_TOKEN))
+      throw new Error('a limit for the relay needs ACCOUNT_ID and ANALYTICS_TOKEN');
     if (c.RELAY_MONTHLY_GB && c.RELAY_OPEN && (!c.RELAY_OPEN_MONTHLY_GB || c.RELAY_OPEN_MONTHLY_GB > c.RELAY_MONTHLY_GB))
       throw new Error('RELAY_OPEN_MONTHLY_GB must not be above RELAY_MONTHLY_GB');
   } else if (c.TURN_TOKEN || c.RELAY_KEYS.length || c.RELAY_OPEN) {

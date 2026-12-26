@@ -34,23 +34,27 @@ export async function start(settings = {}, { port, connects = 10000 } = {}) {
 
 /** Answers like the documentation of Cloudflare says. */
 export async function fakeCloudflare() {
-  const fake = { made: 0, used: 0, fail: false, slow: 0, revoked: [], queries: [] };
+  const fake = { made: 0, tags: {}, used: 0, today: {}, fail: false, slow: 0, revoked: [], queries: [] };
   const server = createServer(async (req, res) => {
     let body = '';
     for await (const part of req) body += part;
     if (fake.slow) await new Promise(r => setTimeout(r, fake.slow));
+    const input = body ? JSON.parse(body) : {};
     const auth = req.headers.authorization, revoke = /^\/keys\/key-id\/credentials\/(.+)\/revoke$/.exec(req.url);
     const reply = (status, value) => res.writeHead(status, { 'Content-Type': 'application/json' }).end(value && JSON.stringify(value));
     if (fake.fail) reply(502);
-    else if (req.url === '/keys/key-id/credentials/generate-ice-servers' && auth === 'Bearer turn-token' && JSON.parse(body).ttl === 86400)
+    else if (req.url === '/keys/key-id/credentials/generate-ice-servers' && auth === 'Bearer turn-token' && input.ttl === 86400) {
+      fake.tags[`user${++fake.made}`] = input.customIdentifier;
       reply(201, { iceServers: [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.cloudflare.com:53'] }, {
         urls: ['turn:turn.cloudflare.com:3478?transport=udp', 'turn:turn.cloudflare.com:53?transport=udp', 'turn:turn.cloudflare.com:3478?transport=tcp',
-          'turns:turn.cloudflare.com:443?transport=tcp'], username: `user${++fake.made}`, credential: 'pass' }] });
-    else if (revoke && auth === 'Bearer turn-token') { fake.revoked.push(revoke[1]); reply(204); }
+          'turns:turn.cloudflare.com:443?transport=tcp'], username: `user${fake.made}`, credential: 'pass' }] });
+    } else if (revoke && auth === 'Bearer turn-token') { fake.revoked.push(revoke[1]); reply(204); }
     else if (req.url === '/graphql' && auth === 'Bearer analytics-token') {
-      fake.queries.push(JSON.parse(body).variables);
-      reply(200, { errors: null, data: { viewer: { accounts: [{ callsTurnUsageAdaptiveGroups: [
-        { dimensions: { keyId: 'key-id' }, sum: { egressBytes: fake.used } }, { dimensions: { keyId: 'other' }, sum: { egressBytes: 99e12 } }] }] } } });
+      const accounts = groups => reply(200, { errors: null, data: { viewer: { accounts: [{ callsTurnUsageAdaptiveGroups: groups }] } } });
+      if (input.query.includes('customIdentifier')) return accounts(Object.entries(fake.today).map(([customIdentifier, [egressBytes, ingressBytes]]) =>
+        ({ dimensions: { keyId: 'key-id', customIdentifier }, sum: { egressBytes, ingressBytes } })));
+      fake.queries.push(input.variables);
+      accounts([{ dimensions: { keyId: 'key-id' }, sum: { egressBytes: fake.used } }, { dimensions: { keyId: 'other' }, sum: { egressBytes: 99e12 } }]);
     } else reply(403);
   });
   await new Promise(r => server.listen(0, '127.0.0.1', r));

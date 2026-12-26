@@ -3,7 +3,7 @@
 // connection is attached to that connection and is gone with it. ../../protocol/PROTOCOL.md describes the messages.
 import { DurableObject } from 'cloudflare:workers';
 import { loadConfig } from './config.js';
-import { Relay } from './relay.js';
+import { OWNERS, Relay } from './relay.js';
 
 const MAX_MESSAGE = 64 << 10;
 const MAX_TOPICS = 16;
@@ -89,11 +89,11 @@ export class Hub extends DurableObject {
       for (const [ip, b] of this.addressBuckets) if (b.level(this.config.MESSAGES_PER_SECOND_PER_IP) >= b.burst) this.addressBuckets.delete(ip);
       for (const [ip, b] of this.guessBuckets) if (b.level(GUESSES_PER_SECOND) >= b.burst) this.guessBuckets.delete(ip);
       if (this.config.relay) {
-        await this.relay.step([...this.clients.values()].filter(c => c.asked).map(pool).filter(p => p === 'key' || this.config.RELAY_OPEN));
+        await this.relay.step([...this.clients.values()].filter(c => c.asked && (c.keyed || this.config.RELAY_OPEN)).map(c => c.holder));
         this.#announce();
       }
     } finally {
-      const pause = this.clients.size ? this.tick : this.relay.active ? QUIET_TICK : 0;
+      const pause = this.relay.backlog ? 1000 : this.clients.size ? this.tick : this.relay.active ? QUIET_TICK : 0;
       if (pause) await this.ctx.storage.setAlarm(Date.now() + pause);
     }
   }
@@ -145,9 +145,10 @@ export class Hub extends DurableObject {
       keyed = await this.#keyFits(key);
       if (!keyed) code = bucket(this.guessBuckets, c.ip, 10).take(GUESSES_PER_SECOND) ? 'bad-relay-key' : 'rate-limited';
     }
-    if ((keyed || this.config.RELAY_OPEN) && this.config.relay && !this.relay.server(pool({ keyed }))) {
+    const holder = keyed ? OWNERS : await this.relay.holder(c.ip);
+    if ((keyed || this.config.RELAY_OPEN) && this.config.relay && !this.relay.fresh(holder)) {
       let timer;
-      const ready = this.relay.step([pool({ keyed })]);
+      const ready = this.relay.step([holder]);
       const late = await Promise.race([ready, new Promise(r => { timer = setTimeout(r, ICE_PATIENCE, true); })]);
       clearTimeout(timer);
       if (late) this.ctx.waitUntil(ready.then(() => this.#announce()));
@@ -155,6 +156,7 @@ export class Hub extends DurableObject {
     if (!this.clients.has(ws)) return;
     c.asked = true;
     c.keyed = keyed;
+    c.holder = holder;
     this.#offer(ws, c);
     return code;
   }
@@ -177,7 +179,7 @@ export class Hub extends DurableObject {
   #offer(ws, c) {
     const servers = [{ urls: [this.config.STUN_URL] }];
     let ttl = 86400;
-    const server = this.relay.server(pool(c));
+    const server = this.relay.server(c.holder);
     if (server) ({ ttl } = server), servers.push({ ...server, ttl: undefined });
     c.relay = !!server;
     c.video = this.#video(c);
@@ -186,13 +188,13 @@ export class Hub extends DurableObject {
   }
 
   /** Undefined: no limit. */
-  #video(c) { return c.keyed || !this.config.RELAY_OPEN ? undefined : this.relay.video(); }
+  #video(c) { return c.keyed || !this.config.RELAY_OPEN ? undefined : this.relay.video(c.holder); }
 
   /** Tells phones what has changed. */
   #announce() {
     for (const [ws, c] of [...this.clients]) {
       if (!c.asked) continue;
-      if (!!this.relay.server(pool(c)) !== c.relay) this.#offer(ws, c);
+      if (!!this.relay.server(c.holder) !== c.relay) this.#offer(ws, c);
       else if (this.#video(c) !== c.video) {
         c.video = this.#video(c);
         this.#save(ws);
@@ -223,8 +225,6 @@ export class Hub extends DurableObject {
 }
 
 const GUESSES_PER_SECOND = 1 / 30;
-
-const pool = c => c.keyed ? 'key' : 'open';
 
 /** Token bucket. */
 class Bucket {

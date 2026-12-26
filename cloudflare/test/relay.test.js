@@ -11,11 +11,14 @@ async function setup(t, settings = {}) {
   const fake = await fakeCloudflare();
   t.after(fake.stop);
   t.mock.method(console, 'error', () => {});
-  const memory = new Map(), store = { get: k => structuredClone(memory.get(k)), put: (k, v) => memory.set(k, structuredClone(v)) };
+  const memory = new Map(), store = { get: k => structuredClone(memory.get(k)), put: (k, v) => memory.set(k, structuredClone(v)), delete: k => memory.delete(k),
+    list: ({ prefix }) => [...memory].filter(([k]) => k.startsWith(prefix)).map(([k, v]) => [k, structuredClone(v)]) };
+  t.mock.method(console, 'warn', () => {});
   const s = { fake, time: Date.UTC(2026, 11, 25, 12) };
   s.restart = () => { s.relay = new Relay(loadConfig({ ...RELAY, ...fake.settings, ...settings }), store, () => s.time); };
   s.after = async (ms, ...pools) => { s.time += ms; await s.relay.step(pools); };
   s.restart();
+  s.home = await s.relay.holder('192.0.2.7');
   return s;
 }
 
@@ -33,24 +36,24 @@ test('credentials are shared, renewed in time and survive a restart', async t =>
   await s.after(11 * HOUR, 'key');
   assert.equal(s.relay.server('key').username, 'user2');
   assert.equal(s.fake.made, 2);
-  assert.equal(s.relay.server('open'), undefined);
+  assert.equal(s.relay.server(s.home), undefined);
   await s.after(25 * HOUR);
   assert.equal(s.relay.active, false);
 });
 
 test('nobody gets credentials for the open relay unless it is open', async t => {
   const s = await setup(t);
-  await s.after(0, 'open');
+  await s.after(0, s.home);
   assert.equal(s.fake.made, 0);
-  assert.equal(s.relay.video(), 0);
+  assert.equal(s.relay.video(s.home), 0);
 });
 
 test('phones without a key lose the picture first, then the relay, and the owners last', async t => {
   const s = await setup(t, { RELAY_OPEN: 'true' });
-  const both = ['open', 'key'], now = () => [s.relay.video(), !!s.relay.server('open'), !!s.relay.server('key')];
+  const both = [s.home, 'key'], now = () => [s.relay.video(s.home), !!s.relay.server(s.home), !!s.relay.server('key')];
   await s.after(0, ...both);
   assert.deepEqual(now(), [1000, true, true]);
-  assert.notEqual(s.relay.server('open').username, s.relay.server('key').username);
+  assert.notEqual(s.relay.server(s.home).username, s.relay.server('key').username);
   s.fake.used = 600 * GB;
   await s.after(MINUTE, ...both);
   assert.deepEqual(now(), [1000, true, true], 'asked for only every 5 minutes');
@@ -111,4 +114,62 @@ test('no limit needs no usage', async t => {
   await s.after(0, 'key');
   assert.ok(s.relay.server('key'));
   assert.equal(s.fake.queries.length, 0);
+});
+
+test('who takes far too much loses the relay for the rest of the day, and nobody else', async t => {
+  const s = await setup(t, { RELAY_OPEN: 'true' });
+  const other = await s.relay.holder('192.0.2.8'), all = ['key', other, s.home];
+  assert.match(s.home, /^a[0-9a-f]{24}$/);
+  assert.notEqual(s.home, other);
+  await s.after(0, ...all);
+  assert.deepEqual(s.fake.tags, { user1: 'key', user2: other, user3: s.home });
+  const now = () => all.map(h => !!s.relay.server(h));
+  s.fake.today = { key: [90 * GB, 90 * GB], [other]: [14 * GB, 15 * GB], [s.home]: [1 * GB, 29 * GB], '': [99 * GB, 0] };
+  await s.after(5 * MINUTE, ...all);
+  assert.deepEqual(now(), [true, true, false]);
+  assert.deepEqual(s.fake.revoked, ['user3']);
+  assert.equal(s.relay.video(s.home), 0);
+  assert.ok(console.warn.mock.calls.length === 1 && !console.warn.mock.calls[0].arguments.join().includes('192'));
+
+  // Neither a restart, nor asking again, nor a lower estimate helps.
+  s.restart();
+  assert.equal(await s.relay.holder('192.0.2.7'), s.home);
+  s.fake.today = {};
+  await s.after(5 * MINUTE, ...all);
+  assert.deepEqual(now(), [true, true, false]);
+  assert.equal(s.fake.made, 3);
+  s.time = Date.UTC(2026, 11, 26, 0, 1);
+  await s.after(0, ...all);
+  assert.deepEqual(now(), [true, true, true]);
+});
+
+test('many are locked out in several steps, and the number of addresses is limited', async t => {
+  const s = await setup(t, { RELAY_OPEN: 'true', RELAY_MAX_ADDRESSES: '90' });
+  const all = await Promise.all(Array.from({ length: 100 }, (_, i) => s.relay.holder(`192.0.2.${i}`)));
+  await s.after(0, ...all);
+  assert.equal(s.relay.backlog, true);
+  await s.after(1000, ...all);
+  await s.after(1000, ...all);
+  assert.equal(s.fake.made, 90);
+  assert.equal(s.relay.backlog, false);
+  s.fake.used = 700 * GB;
+  await s.after(5 * MINUTE, ...all);
+  while (s.relay.backlog) await s.after(1000, ...all);
+  assert.equal(s.fake.revoked.length, 90);
+  assert.equal(s.relay.active, false);
+});
+
+test('switching the open relay off takes it away from strangers', async t => {
+  const s = await setup(t, { RELAY_OPEN: 'true' });
+  await s.after(0, 'key', s.home);
+  s.relay.config.RELAY_OPEN = false;
+  await s.after(MINUTE, 'key');
+  assert.deepEqual(s.fake.revoked, ['user2']);
+  assert.ok(s.relay.server('key'));
+});
+
+test('no limits at all need no usage', async t => {
+  const s = await setup(t, { RELAY_OPEN: 'true', RELAY_MONTHLY_GB: '0', RELAY_OPEN_MONTHLY_GB: '0', RELAY_OPEN_PICTURE_GB: '0', RELAY_DAILY_GB_PER_IP: '0', ACCOUNT_ID: '', ANALYTICS_TOKEN: '' });
+  await s.after(0, s.home);
+  assert.equal(s.relay.video(s.home), 1000);
 });

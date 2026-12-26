@@ -1,5 +1,5 @@
-// Access to the relay (TURN) of Cloudflare. Phones with a key and phones without one get different credentials,
-// so that strangers can be locked out while the owners still have something left.
+// Access to the relay (TURN) of Cloudflare. Phones with a key share one set of credentials. Phones without one get their own set for each
+// internet connection, so that somebody who misuses it can be locked out alone, also after connecting again.
 // Nobody can limit single phones there: whoever has credentials can use them until they expire, are revoked, or the month is used up.
 
 const MINUTE = 60_000, HOUR = 60 * MINUTE, GB = 1e9;
@@ -8,84 +8,159 @@ const RENEW = LIFETIME / 2; // phones ask again after 6 hours
 const CHECK = 5 * MINUTE; // how often the usage is asked for
 const UNKNOWN = 6 * HOUR; // without an answer for so long nobody gets the relay
 const RETRY = 2 * MINUTE;
+const CALLS = 40; // in one step, because Cloudflare allows 50 on the free plan
 
-const USAGE = 'query($account:string!,$from:Date!,$to:Date!){viewer{accounts(filter:{accountTag:$account}){' +
+const MONTH_USAGE = 'query($account:string!,$from:Date!,$to:Date!){viewer{accounts(filter:{accountTag:$account}){' +
   'callsTurnUsageAdaptiveGroups(limit:1000,filter:{date_geq:$from,date_leq:$to}){dimensions{keyId}sum{egressBytes}}}}}';
+const DAY_USAGE = 'query($account:string!,$from:Date!,$to:Date!){viewer{accounts(filter:{accountTag:$account}){' +
+  'callsTurnUsageAdaptiveGroups(limit:10000,filter:{date_geq:$from,date_leq:$to}){dimensions{keyId customIdentifier}sum{egressBytes ingressBytes}}}}}';
+
+/** All phones with a key. Any other holder is an internet connection without one, see holder(). */
+export const OWNERS = 'key';
 
 export class Relay {
   #queue = Promise.resolve();
   #lastError = '';
+  #credentials = new Map(); // holder -> what works, the newest last
+  #retry = new Map(); // holder -> time
+  #calls = 0;
 
-  /** store has get and put and survives restarts. */
+  /** store has get, put, delete and list, and survives restarts. */
   constructor(config, store, now = Date.now) {
     this.config = config;
     this.store = store;
     this.now = now;
-    // issued: credentials that still work. used: bytes of this month, as known at the time `known`.
-    this.state = store.get('relay') ?? { issued: [], used: 0, known: 0, checked: 0, retry: {} };
+    // used: bytes of this month, as known at the time `known`. blocked: who had too much on `day`, as known at the time `dayKnown`.
+    this.state = store.get('relay') ?? { salt: crypto.randomUUID(), used: 0, known: 0, checked: 0, blocked: [], day: '', dayKnown: 0, dayChecked: 0 };
+    if (!store.get('relay')) store.put('relay', this.state);
+    for (const [, c] of store.list({ prefix: 'c:' })) this.#of(c.holder).push(c);
+    for (const list of this.#credentials.values()) list.sort((a, b) => a.made - b.made);
+    /** There is more to do than one step may. */
+    this.backlog = false;
   }
 
-  limit(pool) { return (pool === 'key' ? this.config.RELAY_MONTHLY_GB : this.config.RELAY_OPEN_MONTHLY_GB) * GB; }
+  /** Name of an internet connection, which does not show its address. */
+  async holder(ip) {
+    const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(this.state.salt + ip)));
+    return 'a' + [...hash.subarray(0, 12)].map(b => b.toString(16).padStart(2, '0')).join('');
+  }
 
-  #over(pool) { return this.limit(pool) > 0 && this.state.used >= this.limit(pool); }
+  #of(holder) {
+    let list = this.#credentials.get(holder);
+    if (!list) this.#credentials.set(holder, list = []);
+    return list;
+  }
 
-  allowed(pool) {
-    if (!this.config.relay || pool === 'open' && !this.config.RELAY_OPEN) return false;
-    return this.limit(pool) === 0 || !this.#over(pool) && this.now() - this.state.known < UNKNOWN;
+  #limit(holder) { return (holder === OWNERS ? this.config.RELAY_MONTHLY_GB : this.config.RELAY_OPEN_MONTHLY_GB) * GB; }
+
+  /** Whoever holds this must lose it now. */
+  #over(holder) {
+    return this.#limit(holder) > 0 && this.state.used >= this.#limit(holder) || holder !== OWNERS && !this.config.RELAY_OPEN || this.#blocked(holder);
+  }
+
+  #blocked(holder) { return this.config.RELAY_DAILY_GB_PER_IP > 0 && this.state.day === day(this.now()) && this.state.blocked.includes(holder); }
+
+  allowed(holder) {
+    if (!this.config.relay || this.#over(holder)) return false;
+    const now = this.now(), { known, dayKnown } = this.state;
+    return (this.#limit(holder) === 0 || now - known < UNKNOWN) &&
+      (holder === OWNERS || this.config.RELAY_DAILY_GB_PER_IP === 0 || now - dayKnown < UNKNOWN);
   }
 
   /** What phones get, or undefined. */
-  server(pool) {
-    if (!this.allowed(pool)) return undefined;
-    const c = this.state.issued.findLast(c => c.pool === pool);
+  server(holder) {
+    if (!this.allowed(holder)) return undefined;
+    const c = this.#credentials.get(holder)?.at(-1);
     const left = c ? c.made + LIFETIME - this.now() : 0;
     return left > LIFETIME / 10 ? { urls: c.urls, username: c.username, credential: c.credential, ttl: Math.floor(left / 1000) } : undefined;
   }
 
+  /** False if a step could give this holder something better. */
+  fresh(holder) { return !!this.server(holder) && this.now() - this.#credentials.get(holder).at(-1).made < RENEW; }
+
   /** kbit/s for the picture of a phone without a key. */
-  video() {
+  video(holder) {
     const { RELAY_OPEN_PICTURE_GB: picture, RELAY_VIDEO_KBIT: kbit } = this.config;
-    return this.server('open') && !(picture && this.state.used >= picture * GB) ? kbit : 0;
+    return this.server(holder) && !(picture && this.state.used >= picture * GB) ? kbit : 0;
   }
 
   /** While credentials are out, the usage must be watched, even if no phone is connected. */
-  get active() { return this.state.issued.length > 0; }
+  get active() { return this.#credentials.size > 0; }
 
-  /** Brings everything up to date for these pools. One at a time. */
-  step(pools) {
-    return this.#queue = this.#queue.then(() => this.#step(pools)).catch(e => this.#failed('step', e));
+  /** Brings everything up to date for these holders. One at a time. */
+  step(holders) {
+    return this.#queue = this.#queue.then(() => this.#step(holders)).catch(e => this.#failed('step', e));
   }
 
-  async #step(pools) {
+  async #step(holders) {
     const s = this.state, now = this.now(), before = JSON.stringify(s);
-    s.issued = s.issued.filter(c => now < c.made + LIFETIME);
-    const limited = pools.concat(s.issued.map(c => c.pool)).some(p => this.limit(p) > 0);
-    const newMonth = s.known > 0 && month(s.known) !== month(now);
-    if (limited && (now - s.checked >= CHECK || newMonth && now - s.checked >= MINUTE)) {
+    this.#calls = 0;
+    this.backlog = false;
+    if (s.day !== day(now)) s.blocked = [];
+    for (const list of [...this.#credentials.values()]) for (const c of [...list]) if (now >= c.made + LIFETIME) this.#forget(c);
+    for (const [holder, time] of this.#retry) if (now >= time) this.#retry.delete(holder);
+
+    const concerned = new Set([...holders, ...this.#credentials.keys()]);
+    const due = (checked, known, period) => now - checked >= CHECK || known > 0 && period(known) !== period(now) && now - checked >= MINUTE;
+    if ([...concerned].some(h => this.#limit(h) > 0) && due(s.checked, s.known, month)) {
       s.checked = now;
       try {
-        s.used = await this.#usage(now);
+        s.used = sum(await this.#usage(MONTH_USAGE, month(now) + '-01', now), g => g.sum.egressBytes);
         s.known = now;
       } catch (e) { this.#failed('usage', e); }
     }
-    for (const c of s.issued.filter(c => this.#over(c.pool))) {
+    if (this.config.RELAY_DAILY_GB_PER_IP > 0 && [...concerned].some(h => h !== OWNERS) && due(s.dayChecked, s.dayKnown, day)) {
+      s.dayChecked = now;
       try {
-        await this.#call(`${this.config.TURN_API}/${encodeURIComponent(this.config.TURN_KEY_ID)}/credentials/${encodeURIComponent(c.username)}/revoke`, this.config.TURN_TOKEN);
-        s.issued = s.issued.filter(other => other !== c);
-      } catch (e) { this.#failed('revoke', e); } // again with the next step
+        // In both directions: only one of them costs money, but either can be misuse.
+        const groups = await this.#usage(DAY_USAGE, day(now), now), each = new Map();
+        for (const g of groups) {
+          const holder = g.dimensions.customIdentifier;
+          if (/^a[0-9a-f]{24}$/.test(holder)) each.set(holder, (each.get(holder) ?? 0) + sum([g], g => g.sum.egressBytes + g.sum.ingressBytes));
+        }
+        const blocked = [...each].filter(([, bytes]) => bytes >= this.config.RELAY_DAILY_GB_PER_IP * GB).map(([holder]) => holder);
+        const added = blocked.filter(h => s.day !== day(now) || !s.blocked.includes(h)).length;
+        if (added) console.warn(`relay: ${added} internet connections have had too much today`);
+        // What was seen once stays, because Cloudflare only estimates large amounts.
+        s.blocked = s.day === day(now) ? [...new Set([...s.blocked, ...blocked])] : blocked;
+        s.day = day(now);
+        s.dayKnown = now;
+      } catch (e) { this.#failed('usage of today', e); }
     }
-    for (const pool of new Set(pools)) {
-      const newest = s.issued.findLast(c => c.pool === pool);
-      if (!this.allowed(pool) || newest && now - newest.made < RENEW || now < (s.retry[pool] ?? 0)) continue;
+    if (JSON.stringify(s) !== before) this.store.put('relay', s);
+
+    // Those who had too much first.
+    for (const holder of [...this.#credentials.keys()].filter(h => this.#over(h)).sort((a, b) => this.#blocked(b) - this.#blocked(a))) {
+      for (const c of [...this.#of(holder)]) {
+        if (this.#calls >= CALLS) return void (this.backlog = true);
+        try {
+          await this.#turn(`${encodeURIComponent(c.username)}/revoke`);
+          this.#forget(c);
+        } catch (e) { this.#failed('revoke', e); } // again with the next step
+      }
+    }
+    for (const holder of new Set(holders)) {
+      if (!this.allowed(holder) || this.fresh(holder) || this.#retry.has(holder)) continue;
+      if (holder !== OWNERS && !this.#credentials.has(holder) && this.#credentials.size >= this.config.RELAY_MAX_ADDRESSES) {
+        this.#failed('credentials', new Error('RELAY_MAX_ADDRESSES is reached'));
+        continue;
+      }
+      if (this.#calls >= CALLS) return void (this.backlog = true);
       try {
-        s.issued.push({ pool, made: now, ...await this.#credentials() });
-        delete s.retry[pool];
+        const c = { holder, made: now, ...await this.#issue(holder) };
+        this.#of(holder).push(c);
+        this.store.put(name(c), c);
       } catch (e) {
-        s.retry[pool] = now + RETRY;
+        this.#retry.set(holder, now + RETRY);
         this.#failed('credentials', e);
       }
     }
-    if (JSON.stringify(s) !== before) this.store.put('relay', s);
+  }
+
+  #forget(c) {
+    const rest = this.#of(c.holder).filter(other => other !== c);
+    if (rest.length) this.#credentials.set(c.holder, rest); else this.#credentials.delete(c.holder);
+    this.store.delete(name(c));
   }
 
   /** The log gets an error once, not every minute. It contains no addresses and no secrets. */
@@ -94,9 +169,8 @@ export class Relay {
     if (text !== this.#lastError) console.error(this.#lastError = text);
   }
 
-  async #credentials() {
-    const answer = await this.#call(`${this.config.TURN_API}/${encodeURIComponent(this.config.TURN_KEY_ID)}/credentials/generate-ice-servers`,
-      this.config.TURN_TOKEN, { ttl: LIFETIME / 1000 });
+  async #issue(holder) {
+    const answer = await this.#turn('generate-ice-servers', { ttl: LIFETIME / 1000, customIdentifier: holder });
     for (const { urls, username, credential } of answer?.iceServers ?? []) {
       // Browsers block port 53, and phones use at most eight addresses.
       const good = [urls].flat().filter(u => /^turns?:/.test(u) && !u.includes(':53?')).slice(0, 6);
@@ -105,20 +179,22 @@ export class Relay {
     throw new Error('the answer has no TURN server');
   }
 
-  /** What Cloudflare has sent for this key since the month began. It is what they charge for. */
-  async #usage(now) {
+  #turn(what, body) {
+    return this.#call(`${this.config.TURN_API}/${encodeURIComponent(this.config.TURN_KEY_ID)}/credentials/${what}`, this.config.TURN_TOKEN, body);
+  }
+
+  /** What went through the relay with this TURN key since the day `from`. */
+  async #usage(query, from, now) {
     const answer = await this.#call(this.config.GRAPHQL_API, this.config.ANALYTICS_TOKEN,
-      { query: USAGE, variables: { account: this.config.ACCOUNT_ID, from: month(now) + '-01', to: new Date(now).toISOString().slice(0, 10) } });
+      { query, variables: { account: this.config.ACCOUNT_ID, from, to: day(now) } });
     if (answer?.errors?.length) throw new Error(String(answer.errors[0].message).slice(0, 200));
     const accounts = answer?.data?.viewer?.accounts;
     if (accounts?.length !== 1) throw new Error('ACCOUNT_ID is unknown or the token may not see it');
-    let sum = 0;
-    for (const g of accounts[0].callsTurnUsageAdaptiveGroups) if (g.dimensions.keyId === this.config.TURN_KEY_ID) sum += g.sum.egressBytes;
-    if (!Number.isFinite(sum)) throw new Error('the usage is no number');
-    return sum;
+    return accounts[0].callsTurnUsageAdaptiveGroups.filter(g => g.dimensions.keyId === this.config.TURN_KEY_ID);
   }
 
   async #call(url, token, body) {
+    this.#calls++;
     const res = await fetch(url, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
       body: body && JSON.stringify(body), redirect: 'manual', signal: AbortSignal.timeout(10_000) });
     if (!res.ok) {
@@ -129,4 +205,12 @@ export class Relay {
   }
 }
 
-const month = time => new Date(time).toISOString().slice(0, 7);
+const day = time => new Date(time).toISOString().slice(0, 10);
+const month = time => day(time).slice(0, 7);
+const name = c => `c:${c.holder}:${c.made}`;
+
+function sum(groups, value) {
+  const total = groups.reduce((n, g) => n + value(g), 0);
+  if (!Number.isFinite(total)) throw new Error('the usage is no number');
+  return total;
+}

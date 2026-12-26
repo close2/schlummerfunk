@@ -134,7 +134,7 @@ test('the relay needs a key', async t => {
 test('a slow relay does not delay the rest, and phones hear about changes', async t => {
   const fake = await fakeCloudflare();
   t.after(fake.stop);
-  fake.slow = 2500; // twice: usage and credentials
+  fake.slow = 1500; // three times: usage of the month, of the day, and credentials
   const s = await service(t, { ...RELAY, ...fake.settings, RELAY_OPEN: 'true' }), p = await s.phone();
   p.send({ t: 'ice' });
   p.send({ t: 'ping' });
@@ -142,6 +142,15 @@ test('a slow relay does not delay the rest, and phones hear about changes', asyn
   assert.equal((await p.want('ice')).relay, false);
   const m = await p.want('ice');
   assert.deepEqual([m.relay, m.video, m.servers.length], [true, 1000, 2]);
+
+  // Another phone at the same place gets the same access, and one with the key another.
+  const q = await s.phone();
+  q.send({ t: 'ice' });
+  assert.equal((await q.want('ice')).servers[1].username, m.servers[1].username);
+  q.send({ t: 'ice', relayKey: KEY });
+  const owner = await q.want('ice');
+  assert.ok(owner.relay && owner.video === undefined && owner.servers[1].username !== m.servers[1].username);
+  assert.equal(fake.made, 2);
 });
 
 test('web', async t => {
