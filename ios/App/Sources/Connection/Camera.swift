@@ -9,6 +9,8 @@ struct CameraConfig: Equatable {
 
 /** The camera of the baby phone. An iPhone lets it run only while the app is on the screen. */
 final class Camera {
+    static let width = 1024, height = 768
+
     private let capturer: RTCCameraVideoCapturer
     private var config: CameraConfig?
     private var device: AVCaptureDevice?
@@ -39,7 +41,10 @@ final class Camera {
         let formats = RTCCameraVideoCapturer.supportedFormats(for: d)
         func distance(_ f: AVCaptureDevice.Format) -> Int {
             let size = CMVideoFormatDescriptionGetDimensions(f.formatDescription)
-            return abs(Int(size.width) - 1280) + abs(Int(size.height) - 720)
+            let w = Int(size.width), h = Int(size.height)
+            // Sensors are 4:3. A wider picture only loses its upper and lower edge, where the child's head or feet may be.
+            // But if the camera offers only tiny pictures in 4:3, a wide one is better.
+            return abs(w - Camera.width) + abs(h - Camera.height) + (abs(w * 3 - h * 4) > h / 10 ? 300 : 0)
         }
         guard let format = formats.min(by: { distance($0) < distance($1) }) else { return Diag.log("no camera format") }
         capturer.startCapture(with: d, format: format, fps: fps) { [weak self] error in
@@ -75,12 +80,16 @@ final class MotionSink: NSObject, RTCVideoRenderer {
     /** A small grey picture, see [MotionDetector]. Called on a video thread. */
     var onImage: (([Int]) -> Void)?
     private var last: Int64 = 0
+    /** When the camera has delivered something. */
+    let seen = Moment()
 
     func setSize(_ size: CGSize) {}
 
     func renderFrame(_ frame: RTCVideoFrame?) {
-        guard let frame = frame, let handler = onImage else { return }
+        guard let frame = frame else { return }
         let now = monotonicMs()
+        seen.set(now)
+        guard let handler = onImage else { return }
         if now - last < 500 { return }
         last = now
         let yuv = frame.buffer.toI420()

@@ -19,6 +19,8 @@ final class Pairing {
     private let exchange: PairingExchange
     /** How many phones may still be added. */
     private let places: Int
+    /** The other side is a browser that only watches. This baby phone has scanned its code. */
+    private let viewer: Bool
     private let onPaired: (StoredPair) -> Void
     private let sequence = SignalSequence()
     private let sid = Crypto.randomId()
@@ -29,15 +31,18 @@ final class Pairing {
     private let startedAt = wallClockMs()
     private(set) var state: PairingState
 
-    private init(role: Role, invite: Invite, signaling: Signaling, settings: Settings, exchange: PairingExchange, places: Int, onPaired: @escaping (StoredPair) -> Void) {
+    private init(role: Role, invite: Invite, signaling: Signaling, settings: Settings, exchange: PairingExchange, places: Int, viewer: Bool = false,
+                 onPaired: @escaping (StoredPair) -> Void) {
         self.role = role
         self.invite = invite
         self.signaling = signaling
         self.settings = settings
         self.exchange = exchange
         self.places = places
+        self.viewer = viewer
         self.onPaired = onPaired
-        state = PairingState(phase: role == .baby ? .showCode : .searching, code: role == .baby ? invite.encode() : "", peerName: invite.name,
+        let shows = role == .baby && !viewer
+        state = PairingState(phase: shows ? .showCode : .searching, code: shows ? invite.encode() : "", peerName: invite.name,
             compare: role == .parent ? comparisonCode(secret: invite.secret, babyFingerprint: invite.pk, parentPublicKey: exchange.publicKey) : "")
     }
 
@@ -54,6 +59,12 @@ final class Pairing {
         let pairing = Pairing(role: .parent, invite: invite, signaling: signaling, settings: settings, exchange: PairingExchange(secret: invite.secret), places: 1, onPaired: onPaired)
         signaling.add(id: id, keys: PairKeys(invite.secret), server: invite.server, relayKey: invite.relayKey, lan: invite.lan.prefix(8).compactMap(parseHostPort))
         return pairing
+    }
+
+    /** Baby phone: lets the browser that shows this code watch. */
+    static func asBabyForViewer(_ signaling: Signaling, _ settings: Settings, _ invite: Invite, onPaired: @escaping (StoredPair) -> Void) -> Pairing {
+        signaling.add(id: id, keys: PairKeys(invite.secret), server: invite.server, relayKey: nil)
+        return Pairing(role: .baby, invite: invite, signaling: signaling, settings: settings, exchange: PairingExchange(secret: invite.secret), places: 1, viewer: true, onPaired: onPaired)
     }
 
     private static func clean(_ name: String?) -> String {
@@ -81,6 +92,7 @@ final class Pairing {
     func onSignal(_ signal: Signal) {
         switch signal.k {
         case Signal.pairRequest:
+            if viewer { return onViewer(signal) }
             guard role == .baby, let key = signal.pub else { return }
             if let known = requests.first(where: { $0.key == key }) {
                 if let reply = known.reply { send(reply) } // our answer was lost
@@ -101,6 +113,23 @@ final class Pairing {
         case Signal.pairNo:
             if role == .parent && !finished && (signal.to == nil || signal.to == sid) { finish(.refused) }
         default: break
+        }
+    }
+
+    /** The key belongs to the screen that the user has just scanned, so there are no digits to compare. */
+    private func onViewer(_ signal: Signal) {
+        guard let key = signal.pub, fingerprint(key) == invite.pk else { return }
+        if let known = requests.first(where: { $0.key == key }) {
+            if let reply = known.reply { send(reply) }
+        } else if !finished {
+            if !signal.compatible { return finish(.outdated) }
+            let request = Request(key: key, sid: signal.sid, name: Pairing.clean(signal.name), compare: "")
+            var reply = self.signal(Signal.pairOk)
+            reply.to = signal.sid
+            request.reply = reply
+            requests.append(request)
+            save(key, request.name)
+            if state.phase == .done { send(reply) }
         }
     }
 
@@ -128,7 +157,7 @@ final class Pairing {
     private func save(_ publicKey: String, _ name: String) {
         guard let key = exchange.pairKey(publicKey) else { return finish(.invalid) }
         onPaired(StoredPair(id: Crypto.hkdf(key, "sf1 pair-id").prefix(8).hex, name: name, role: role, key: key.base64, server: invite.server,
-            relayKey: invite.relayKey ?? "", lan: role == .parent ? Array(invite.lan.prefix(8)) : []))
+            relayKey: invite.relayKey ?? "", lan: role == .parent ? Array(invite.lan.prefix(8)) : [], viewer: viewer))
         finish(.done)
     }
 
@@ -146,7 +175,7 @@ final class Pairing {
         switch state.phase {
         case .showCode: if now / 1000 > invite.exp { finish(.expired) }
         case .searching, .waitConfirm:
-            if now - startedAt > (Invite.lifetimeSeconds + 60) * 1000 { finish(.expired) } else {
+            if now - startedAt > (Invite.lifetimeSeconds + 60) * 1000 { finish(.expired) } else if !viewer {
                 ticks += 1
                 if ticks % 4 == 0 {
                     signaling.connectLan()

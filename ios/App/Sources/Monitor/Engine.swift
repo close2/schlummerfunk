@@ -38,6 +38,9 @@ final class Engine: ObservableObject, SignalingListener {
     let blobs = Blobs(dir: Store.folder.appendingPathComponent("blobs", isDirectory: true))
     let notices = Notices()
     private lazy var notifier = Notifier(log: log)
+    private lazy var home = SmartHome(store: store) { [weak self] in self?.dirty = true }
+    /** The screen for adding a browser is open. */
+    @Published var addingBrowser = false
 
     private var signaling: Signaling?
     private var signalingRole: Role?
@@ -168,6 +171,7 @@ final class Engine: ObservableObject, SignalingListener {
         interrupted = false
         store.update { $0.running = false }
         log.add(.stopped)
+        home.update(nil)
         notices.starve()
         notices.showAlarm([], audible: true)
         stopSearching()
@@ -246,6 +250,7 @@ final class Engine: ObservableObject, SignalingListener {
         }
         if signalingRole == .baby, let port = signaling?.lanPort, port > 0, port != store.data.lanPort { store.update { $0.lanPort = port } }
         if n % 120 == 0 { store.retry() }
+        if monitor != nil && state.running { home.update(state) }
     }
 
     /** So that the phones find each other again even if discovery is blocked by the router. */
@@ -302,12 +307,13 @@ final class Engine: ObservableObject, SignalingListener {
     func createInvite() {
         pair(.baby) { s in
             Pairing.asBaby(s, self.store.data.settings, addresses: ownAddresses(), port: s.lanPort ?? 0,
-                places: Limits.maxPairs - self.store.data.pairs.filter { $0.role == .baby }.count, onPaired: { [weak self] in self?.onPaired($0) })
+                places: Limits.maxPairs - self.store.data.pairs.filter { $0.role == .baby && !$0.viewer }.count, onPaired: { [weak self] in self?.onPaired($0) })
         }
     }
 
     func joinInvite(_ code: String) {
-        let invite = Invite.decode(code)
+        let viewer = store.data.role == .baby // a browser shows its code to the baby phone
+        let invite = Invite.decode(code, prefix: viewer ? Invite.watch : Invite.prefix)
         var problem: PairingPhase?
         if invite == nil { problem = .invalid }
         else if invite?.pk.isEmpty == true { problem = .outdated }
@@ -315,6 +321,8 @@ final class Engine: ObservableObject, SignalingListener {
         if let p = problem {
             endPairing()
             pairingError = PairingState(phase: p)
+        } else if let i = invite, viewer {
+            pair(.baby, viewer: true) { s in Pairing.asBabyForViewer(s, self.store.data.settings, i, onPaired: { [weak self] in self?.onPaired($0) }) }
         } else if let i = invite {
             pair(.parent) { s in Pairing.asParent(s, self.store.data.settings, i, onPaired: { [weak self] in self?.onPaired($0) }) }
         }
@@ -336,10 +344,10 @@ final class Engine: ObservableObject, SignalingListener {
         dirty = true
     }
 
-    private func pair(_ role: Role, _ create: (Signaling) -> Pairing) {
+    private func pair(_ role: Role, viewer: Bool = false, _ create: (Signaling) -> Pairing) {
         endPairing()
         if monitor != nil && signalingRole != role { return }
-        if store.data.pairs.filter({ $0.role == role }).count >= Limits.maxPairs {
+        if store.data.pairs.filter({ $0.role == role && $0.viewer == viewer }).count >= (viewer ? Limits.maxViewers : Limits.maxPairs) {
             pairingError = PairingState(phase: .full)
             return
         }
@@ -367,6 +375,16 @@ final class Engine: ObservableObject, SignalingListener {
     func sound(_ id: String, on: Bool, name: String, volume: Int, minutes: Int, file: String = "") {
         parent?.sound(id, on: on, name: name, volume: volume, minutes: minutes, file: file)
     }
+
+    /** No noise alerts until the baby sleeps. */
+    func pause(_ id: String, _ on: Bool) {
+        parent?.pause(id, on)
+        publish()
+    }
+
+    /** [percent] 0: off. [minutes] 0: until it is switched off. */
+    func light(_ id: String, percent: Int, minutes: Int) { parent?.light(id, percent: percent, minutes: minutes) }
+    func testHome() { home.test() }
 
     func sendFile(_ id: String, _ url: URL) { parent?.sendFile(id, url, name: url.lastPathComponent) }
     func deleteFile(_ id: String, _ file: String) { parent?.deleteFile(id, file) }
@@ -492,8 +510,10 @@ final class Engine: ObservableObject, SignalingListener {
         new.role = d.role
         new.running = monitor != nil
         new.settings = d.settings
-        new.pairs = d.pairs.map { PairInfo(id: $0.id, name: $0.name, role: $0.role, server: $0.server, hasRelayKey: !$0.relayKey.isEmpty, want: $0.want, symbol: $0.symbol, photo: $0.photo) }
+        new.pairs = d.pairs.map { PairInfo(id: $0.id, name: $0.name, role: $0.role, server: $0.server, hasRelayKey: !$0.relayKey.isEmpty, want: $0.want, symbol: $0.symbol, photo: $0.photo, viewer: $0.viewer) }
         new.reached = notifier.results
+        new.homeBroker = home.broker
+        new.homeWebhook = home.webhook
         new.pairing = pairing?.state ?? pairingError
         new.relayKeyRejected = relayKeyRejected && !own.contains { s?.keyAccepted($0.id) == true }
         if let s = s, monitor != nil, !own.isEmpty { new.serverConnected = own.allSatisfy { s.serverConnected($0.id) } }

@@ -3,6 +3,8 @@ import UIKit
 
 enum Limits {
     static let maxPairs = 4
+    /** Every picture is encoded separately. */
+    static let maxViewers = 2
     static let maxSound: Int64 = 300_000_000
     static let maxSounds = 30
     static let maxPhoto: Int64 = 300_000

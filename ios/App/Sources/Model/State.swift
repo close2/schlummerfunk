@@ -44,6 +44,16 @@ struct Reach: Codable, Equatable {
     var ready: Bool { on && (telegram || !ntfyUrl.isEmpty || !matrixRoom.isEmpty || signal || whatsapp) }
 }
 
+/** Where a smart home is told what happens. This phone only sends and takes no orders. */
+struct Home: Codable, Equatable {
+    var on = false
+    var webhook = ""
+    /** See Broker.parse. */
+    var broker = ""
+    var user = ""
+    var password = ""
+}
+
 struct Settings: Codable, Equatable {
     var deviceName = ""
     var server = DEFAULT_SERVER
@@ -55,6 +65,10 @@ struct Settings: Codable, Equatable {
     /** Noise that is certainly not the baby neither switches on the sound nor rings. */
     var filterOthers = false
     var noiseAlert = false
+    /** Quiet noises have to last longer before it rings. */
+    var quietLater = false
+    /** The night screen becomes slowly brighter when the baby is heard. */
+    var brighten = false
     var warnSeconds = 10
     var alarmSeconds = 30
     /** A message of the system if the app stops working. */
@@ -71,6 +85,7 @@ struct Settings: Codable, Equatable {
     // Both
     var nightScreen = true
     var reach = Reach()
+    var home = Home()
 }
 
 enum Route: String, Codable { case none, local, direct, relay }
@@ -84,6 +99,7 @@ struct PairInfo: Equatable, Identifiable {
     var want: Want
     var symbol = ""
     var photo = ""
+    var viewer = false
 }
 
 /** One noise in the child's room. [kind]: SoundKind.id. Times are wall clock. */
@@ -132,15 +148,28 @@ struct BabyState: Equatable, Identifiable {
     var gaps: [String] = []
     var alarmAt: Int64 = 0
     var talking = false
+    /** The picture is wanted, but for so many seconds nothing new has arrived. */
+    var pictureAge = 0
+    /** Noise alerts wait until the baby sleeps, at the latest until then. Wall clock, 0: they do not. */
+    var pausedLatest: Int64 = 0
+    /** Night light of the baby phone in percent. Nil: it has none. */
+    var light: Int?
+    /** Its screen is off or shows something else. */
+    var lightHidden = false
+    /** Noise that is reason enough for an alert. */
+    var crying = false
+    /** When something has moved. Wall clock. */
+    var movedAt: Int64 = 0
 }
 
-/** What the baby phone knows about one parent phone. */
+/** What the baby phone knows about one parent phone, or about a browser ([viewer]), which never replaces a parent phone. */
 struct ListenerState: Equatable, Identifiable {
     var id: String
     var name: String
     var route: Route
     var watching: Bool
     var talking: Bool
+    var viewer = false
 }
 
 enum PairingPhase { case showCode, confirm, searching, waitConfirm, done, refused, expired, invalid, outdated, full }
@@ -177,6 +206,15 @@ struct UiState: Equatable {
     var hot = false
     /** Baby phone: no parent phone is there, so it writes by itself. */
     var alone = false
+    /** Baby phone: brightness of the night light in percent. */
+    var light = 0
+    var noisy = false
+    var movedAt: Int64 = 0
+    var battery: Int?
+    var charging: Bool?
+    /** What the smart home says. Nil: not set up. */
+    var homeBroker: Mqtt.State?
+    var homeWebhook: Bool?
     /** Latest result of every way to reach somebody. */
     var reached: [Channel: Bool] = [:]
     /** The system has ended the app while it was watching. */
@@ -185,7 +223,7 @@ struct UiState: Equatable {
 
 enum LogKind: String, Codable {
     case started, stopped, connected, lost, restored, noise, motion, micFailed, babyBattery, parentBattery, unplugged, hot, watchdog, listening, left,
-         watching, videoOff, talk, paired, sound, notified, notifyFailed, soundFailed
+         watching, videoOff, talk, paired, sound, notified, notifyFailed, soundFailed, paused, pauseOver, light
 }
 
 struct LogEntry: Codable, Equatable, Identifiable {
@@ -212,6 +250,8 @@ struct StoredPair: Codable, Equatable {
     var photo = ""
     /** Name and picture were chosen on this phone, so those of the baby phone do not replace them. */
     var ownProfile = false
+    /** Baby phone: the other side is a browser that may only watch. */
+    var viewer = false
 }
 
 extension StoredPair {
@@ -229,6 +269,7 @@ extension StoredPair {
         symbol = c.get(.symbol) ?? ""
         photo = c.get(.photo) ?? ""
         ownProfile = c.get(.ownProfile) ?? false
+        viewer = c.get(.viewer) ?? false
     }
 }
 
@@ -243,4 +284,6 @@ struct Stored: Codable, Equatable {
     var otherServers: [String: [String]] = [:]
     /** Baby phone: sounds that parents have sent. */
     var files: [SoundFile] = []
+    /** Random name of this phone for a smart home. */
+    var homeId = ""
 }

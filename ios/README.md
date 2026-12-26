@@ -67,6 +67,7 @@ The capability “Time Sensitive Notifications” is switched on for the identif
 | Starts and pauses other music apps on the baby phone | Not possible. Generated noise and files sent by the parents work. |
 | Runs as a service, restarts after a crash, alarm by a watchdog | The app keeps itself alive by recording (baby) or playing (parent). If iOS stops it anyway, a message of the system appears about a minute later; on the parent phone it rings. It cannot restart by itself. |
 | Opens a port on the router | Not done. |
+| Repeats its announcement in the local network while a phone is missing | Not needed: the system of the iPhone announces it all the time. |
 | Recognises sounds with YAMNet and can ignore dogs, traffic and weather | Names sounds with Apple's classifier, but never marks one as “certainly not the baby”. A parent iPhone still honours that mark from an Android baby phone. |
 | Looks for updates | Left to TestFlight and the App Store. |
 
@@ -75,13 +76,16 @@ The capability “Time Sensitive Notifications” is switched on for the identif
 Written from the headers of the WebRTC build and Apple's documentation, never run. One iPhone is enough for most of it:
 [`tools/testphone`](../tools/testphone) plays the other phone in a browser on a Mac or PC.
 
-
 - Sound from baby to parent, in the foreground and behind the lock screen, over a whole night.
 - That the baby phone's microphone runs without the system's voice processing (quiet sounds must arrive), and that the level meter moves.
 - That the parent phone needs no microphone permission until “Hold to talk”, and that talking works.
 - Picture, light, front camera, motion alert; what happens to the picture when the baby phone is locked.
 - Local network: the permission question, finding each other without internet.
 - Alarm tones, their volume, the alarm with headphones connected, the message after the app was stopped.
+- Night light: the baby phone glows red without waking anybody, and the brightness of the screen is as before afterwards. The parent's night screen brightens slowly.
+- A browser or TV at `https://<server>/watch` (needs the server of version 0.1.13): scan its code with the baby phone, picture and sound arrive, parent phones go on undisturbed.
+- A picture that stands still is covered, and the camera of the baby phone starts again. The picture is 4:3.
+- Smart home: MQTT to `homeassistant.local` and a webhook with `http://` in the own network.
 - Phone calls, Siri and alarm clocks interrupting the audio, and that it comes back afterwards.
 - An iPhone with an Android phone in both directions.
 

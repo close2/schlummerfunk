@@ -109,32 +109,63 @@ final class NoiseGate {
     static let holdMs: Int64 = 8_000
     /** A single bang is no alert: several loud reports within this time are. */
     static let alertMs: Int64 = 1_000
-    static let alertHits = 3
+    /** Three loud reports, a little less because of rounding. */
+    private static let alertWeight: Float = 2.99
+    /** Reports come every 250 ms, but not exactly. */
+    private static let neighbourMs: Int64 = 400
+    private static let denseMs: Int64 = 10_000
+    private static let denseHits = 17
+    /** So much above the threshold a noise is loud enough not to wait. */
+    private static let loudDb: Float = 12
+    /** A noise at the threshold needs that many times more reports: about 20 seconds of grizzling with pauses. */
+    private static let patience: Float = 14
+
+    private static func weight(_ above: Float) -> Float { pow(patience, min(max(above / loudDb, 0), 1) - 1) }
 
     /** Sensitivity 0 (only screaming) to 100 (everything) as a level in dBFS. */
     static func threshold(_ sensitivity: Int) -> Float { -15 - Float(min(max(sensitivity, 0), 100)) * 0.5 }
 
     private var loudUntil: Int64 = 0
     private var firstLoud: Int64 = 0
-    private var hits = 0
+    private var lastLoud: Int64 = -10_000
+    private var weight: Float = 0
+    /** A loud report without a loud neighbour: perhaps only a click. */
+    private var alone: Float = 0
+    /** When there were loud reports lately, and what they weigh. */
+    private var recent: [(at: Int64, weight: Float)] = []
     /** The current noise is more than a single bang. */
     private(set) var alerted = false
     private(set) var open = false
 
-    /** Returns true once when noise has lasted long enough to be an alert. */
+    /**
+     * Returns true once when noise has lasted long enough to be an alert. Loud reports have to follow each other: a clicking
+     * microphone or a ticking heater is no baby. But so many of them that the clicks are nearly a noise count as well.
+     * `baby`: this was recognised as a baby, so it cannot be a click.
+     * `patient`: the quieter the noise is, the longer it has to last.
+     */
     @discardableResult
-    func onLevel(_ now: Int64, db: Float, thresholdDb: Float) -> Bool {
+    func onLevel(_ now: Int64, db: Float, thresholdDb: Float, baby: Bool = false, patient: Bool = false) -> Bool {
         if db >= thresholdDb {
             if now > loudUntil {
                 firstLoud = now
-                hits = 0
+                weight = 0
+                alone = 0
+                recent.removeAll()
                 alerted = false
             }
-            hits += 1
+            let w = patient ? NoiseGate.weight(db - thresholdDb) : 1
+            recent.append((now, w))
+            if baby || now - lastLoud <= NoiseGate.neighbourMs {
+                weight += w + alone
+                alone = 0
+            } else { alone = w }
+            lastLoud = now
             loudUntil = now + NoiseGate.holdMs
         }
+        while let first = recent.first, now - first.at > NoiseGate.denseMs { recent.removeFirst() }
         open = now <= loudUntil && loudUntil > 0
-        if open && !alerted && hits >= NoiseGate.alertHits && now - firstLoud >= NoiseGate.alertMs {
+        let enough = weight >= NoiseGate.alertWeight || (recent.count >= NoiseGate.denseHits && recent.reduce(0) { $0 + $1.weight } >= NoiseGate.alertWeight)
+        if open && !alerted && enough && now - firstLoud >= NoiseGate.alertMs {
             alerted = true
             return true
         }
@@ -197,14 +228,51 @@ final class NoiseAlert {
 
     /**
      * `floor`: of `SoundFloor`. `counts`: the noise is louder than `threshold` and was not ignored.
-     * `late`: that decision may arrive after the noise. Returns true once per noise.
+     * `late`: that decision may arrive after the noise. `baby` and `patient`: see `NoiseGate.onLevel`. Returns true once per noise.
      */
     @discardableResult
-    func onLevel(_ now: Int64, db: Float, threshold: Float, floor: Float?, counts: Bool, late: Bool) -> Bool {
+    func onLevel(_ now: Int64, db: Float, threshold: Float, floor: Float?, counts: Bool, late: Bool, baby: Bool = false, patient: Bool = false) -> Bool {
         let limit = max(threshold, floor ?? SILENCE_DB)
         if db >= limit { aboveAt = now }
         let real = counts && (floor == nil || now - aboveAt <= (late ? NoiseAlert.lateMs : 0))
-        return gate.onLevel(now, db: real ? max(db, limit) : SILENCE_DB, thresholdDb: limit)
+        return gate.onLevel(now, db: real ? max(db, limit) : SILENCE_DB, thresholdDb: limit, baby: baby, patient: patient)
+    }
+}
+
+/**
+ * The parents have put the baby to bed and hear by themselves that it still cries. Noise alerts wait until it was quiet for a
+ * while. This ends by itself, because nobody remembers to switch the alerts on again.
+ */
+final class AlertPause {
+    static let quietMs: Int64 = 5 * 60_000
+    static let longestMs: Int64 = 45 * 60_000
+
+    private var since: Int64?
+    private var quietSince: Int64 = 0
+
+    var on: Bool { since != nil }
+
+    func start(_ now: Int64) {
+        since = now
+        quietSince = now
+    }
+
+    func stop() { since = nil }
+
+    /** Returns true when the pause has just ended by itself. */
+    func update(_ now: Int64, noisy: Bool) -> Bool {
+        guard let start = since else { return false }
+        if noisy { quietSince = now }
+        if now - quietSince < AlertPause.quietMs && now - start < AlertPause.longestMs { return false }
+        since = nil
+        return true
+    }
+
+    /** Milliseconds until it ends: if it stays quiet, and at the latest. */
+    func left(_ now: Int64) -> (quiet: Int64, latest: Int64)? {
+        guard let start = since else { return nil }
+        let latest = max(start + AlertPause.longestMs - now, 0)
+        return (min(max(quietSince + AlertPause.quietMs - now, 0), latest), latest)
     }
 }
 

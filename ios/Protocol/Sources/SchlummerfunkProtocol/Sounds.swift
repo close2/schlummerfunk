@@ -11,6 +11,8 @@ enum SoundKind: String, CaseIterable {
     case unknown
 
     var id: String { rawValue }
+    /** Comes from a person and therefore is no click. */
+    var human: Bool { self == .cry || self == .voice || self == .cough }
 
     static func of(_ id: String?) -> SoundKind? { id.flatMap { SoundKind(rawValue: $0) } }
 

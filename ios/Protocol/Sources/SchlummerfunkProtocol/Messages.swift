@@ -81,6 +81,9 @@ struct Live: Codable, Equatable {
     var flr: Float?
     /** Of a heartbeat: the relay limits the picture to this many kbit/s. 0: it carries only sound at the moment. */
     var lim: Int?
+    /** Of a heartbeat: brightness of the night light in percent, and whether the screen can show it. */
+    var lit: Int?
+    var vis: Bool?
 
     static let heartbeat = "hb", level = "lvl"
 }
@@ -89,7 +92,8 @@ extension Live {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.init(k: c.get(.k) ?? "", n: c.get(.n) ?? 0, bat: c.get(.bat), chg: c.get(.chg), hot: c.get(.hot), mic: c.get(.mic),
-            video: c.get(.video), sound: c.get(.sound), db: c.get(.db), snd: c.get(.snd), oth: c.get(.oth), flr: c.get(.flr), lim: c.get(.lim))
+            video: c.get(.video), sound: c.get(.sound), db: c.get(.db), snd: c.get(.snd), oth: c.get(.oth), flr: c.get(.flr), lim: c.get(.lim),
+            lit: c.get(.lit), vis: c.get(.vis))
     }
 }
 
@@ -141,12 +145,16 @@ struct Ctl: Codable, Equatable {
     var gaps: [String]?
     /** When an alarm clock on the baby phone rings, in Unix milliseconds. */
     var alarmAt: Int64?
+    /** The screen of the baby phone can be a night light. */
+    var light: Bool?
 
     static let gapCalls = "calls", gapContacts = "contacts", gapFavourites = "favourites", gapRepeated = "repeated"
     static let gapMessages = "messages", gapReminders = "reminders", gapOther = "other"
     static let allGaps: Set<String> = [gapCalls, gapContacts, gapFavourites, gapRepeated, gapMessages, gapReminders, gapOther]
 
     static let want = "want", talk = "talk", sound = "sound", caps = "caps", event = "event"
+    /** Night light with the brightness `volume` in percent for so many `minutes`. */
+    static let light = "light"
     /** Send me the photo `file`. */
     static let get = "get"
     /** Remove the sound `file`. */
@@ -158,7 +166,8 @@ extension Ctl {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.init(k: c.get(.k) ?? "", want: c.get(.want), on: c.get(.on), name: c.get(.name), volume: c.get(.volume), minutes: c.get(.minutes),
             videoAllowed: c.get(.videoAllowed), hasFile: c.get(.hasFile), relayKey: c.get(.relayKey), symbol: c.get(.symbol), photo: c.get(.photo),
-            files: c.get(.files), file: c.get(.file), link: c.get(.link), loud: c.get(.loud), gaps: c.get(.gaps), alarmAt: c.get(.alarmAt))
+            files: c.get(.files), file: c.get(.file), link: c.get(.link), loud: c.get(.loud), gaps: c.get(.gaps), alarmAt: c.get(.alarmAt),
+            light: c.get(.light))
     }
 }
 

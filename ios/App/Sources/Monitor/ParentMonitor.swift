@@ -9,12 +9,20 @@ final class Moment {
     func get() -> Int64 { lock.lock(); defer { lock.unlock() }; return value }
 }
 
+/** Notices when a picture arrives. */
+final class PictureSeen: NSObject, RTCVideoRenderer {
+    let at = Moment()
+    func setSize(_ size: CGSize) {}
+    func renderFrame(_ frame: RTCVideoFrame?) { if frame != nil { at.set(monotonicMs()) } }
+}
+
 /** The phone of the parents: plays the sound and watches over everything. */
 final class ParentMonitor: Monitor {
     /** Barking for ten minutes is one entry, not a hundred. */
     private static let sameNoiseMs: Int64 = 120_000
     private static let insistMs: Int64 = 60_000
     private static let longGapMs: Int64 = 5 * 60_000
+    private static let staleMs: Int64 = 5_000
 
     private let queue = DispatchQueue.main
     fileprivate let store: Store
@@ -215,6 +223,14 @@ final class ParentMonitor: Monitor {
         b.session?.send(Ctl(k: Ctl.sound, on: on, name: name, volume: volume, minutes: minutes, file: file.isEmpty ? nil : file))
     }
 
+    func light(_ id: String, percent: Int, minutes: Int) { baby(id)?.session?.send(Ctl(k: Ctl.light, volume: percent, minutes: minutes)) }
+
+    func pause(_ id: String, _ on: Bool) {
+        baby(id)?.pauseAlerts(on)
+        ring(monotonicMs())
+        changed()
+    }
+
     func sendFile(_ id: String, _ url: URL, name: String) { baby(id)?.sendFile(url, name) }
     func deleteFile(_ id: String, _ file: String) { baby(id)?.session?.send(Ctl(k: Ctl.delete, file: file)) }
     func videoTrack(_ id: String) -> RTCVideoTrack? { baby(id)?.video }
@@ -327,6 +343,14 @@ final class ParentMonitor: Monitor {
         private var audio: RTCAudioTrack?
         private(set) var video: RTCVideoTrack?
         private var videoEpoch = 0
+        private let pictures = PictureSeen()
+        /** Since when there should be a picture, and when it was asked for again. */
+        private var pictureSince: Int64 = 0
+        private var pictureAskedAt: Int64 = 0
+        private var pictureAge = 0
+        private let pause = AlertPause()
+        private var movedAt: Int64 = 0
+        private var hasLight = false
         private var watchedUntil: Int64 = 0
         private var lostAt: Int64 = 0
 
@@ -346,6 +370,31 @@ final class ParentMonitor: Monitor {
         private func update(_ change: (inout StoredPair) -> Void) {
             let id = self.id
             m.store.update { d in d.pairs = d.pairs.map { p in var p = p; if p.id == id { change(&p) }; return p } }
+        }
+
+        func pauseAlerts(_ on: Bool) {
+            if on == pause.on { return }
+            if on {
+                pause.start(monotonicMs())
+                m.expiry.removeValue(forKey: Ringing(source: id, reason: .noise))
+                _ = m.alarms.set(id, .noise, false)
+                m.log.add(.paused, name)
+            } else {
+                pause.stop()
+                m.log.add(.pauseOver, name)
+            }
+        }
+
+        /** A picture that stands still looks like a baby that sleeps well. */
+        private func checkPicture(_ now: Int64) {
+            if pair?.want.video != true || latest.video != true || latest.lim == 0 || health != .ok { pictureSince = now }
+            let age = now - max(pictures.at.get(), pictureSince)
+            pictureAge = age > ParentMonitor.staleMs ? Int(age / 1000) : 0
+            if age > 2 * ParentMonitor.staleMs && now - pictureAskedAt > 30_000 {
+                pictureAskedAt = now
+                Diag.log("no picture for \(age) ms")
+                sendWant()
+            }
         }
 
         /** Name and picture come from the baby phone, unless others were chosen here. */
@@ -480,6 +529,8 @@ final class ParentMonitor: Monitor {
             _ = m.alarms.set(id, .stopped, stopped)
             _ = m.alarms.set(id, .connection, lost && (everConnected || m.resumed))
             _ = m.alarms.set(id, .notConnected, lost && !everConnected && !m.resumed)
+            checkPicture(now)
+            if pause.update(now, noisy: noise.active) { m.log.add(.pauseOver, name) }
             if talkTrack != nil {
                 voiceLevel = m.voice.takeLevel()
                 loudest = max(loudest, voiceLevel)
@@ -524,11 +575,12 @@ final class ParentMonitor: Monitor {
                 if let v = verdict, now - loudAt < 1500 { heard(v.kind, settings.filterOthers && v.other && !(loud && counts)) }
                 if counts { lastNoise = wallClockMs() }
                 _ = gate.onLevel(now, db: counts ? max(level, threshold) : SILENCE_DB, thresholdDb: threshold)
-                if noise.onLevel(now, db: level, threshold: threshold, floor: message.flr, counts: counts, late: settings.filterOthers) { m.log.add(.noise, name) }
+                if noise.onLevel(now, db: level, threshold: threshold, floor: message.flr, counts: counts, late: settings.filterOthers,
+                    baby: verdict?.kind.human == true, patient: settings.quietLater) { m.log.add(.noise, name) }
                 if noise.active {
                     if counts { awake() }
                     // Again and again, so that it rings as long as the baby cries.
-                    if settings.noiseAlert || settings.playback == .alerts { m.raise(id, .noise, forMs: 30_000) }
+                    if !pause.on && (settings.noiseAlert || settings.playback == .alerts) { m.raise(id, .noise, forMs: 30_000) }
                 }
                 if open != gate.open { applyVolume() }
                 m.changed()
@@ -588,6 +640,7 @@ final class ParentMonitor: Monitor {
                 var seen = Set<String>()
                 gaps = (message.gaps ?? []).filter { Ctl.allGaps.contains($0) && seen.insert($0).inserted }
                 alarmAt = message.alarmAt ?? 0
+                hasLight = message.light == true
                 stored = message.files?.filter { Blobs.isId($0.id) }
                 if let key = message.relayKey { useRelayKey(key) }
                 useProfile(message)
@@ -595,6 +648,7 @@ final class ParentMonitor: Monitor {
                 switch message.name {
                 case "motion":
                     m.log.add(.motion, name)
+                    movedAt = wallClockMs()
                     m.raise(id, .motion, forMs: 30_000)
                 case "soundFailed":
                     soundFailed = true
@@ -626,7 +680,9 @@ final class ParentMonitor: Monitor {
             self.audio = audio
             applyVolume()
             if self.video !== video {
+                self.video?.remove(pictures)
                 self.video = video
+                video?.add(pictures)
                 videoEpoch += 1
             }
         }
@@ -683,6 +739,7 @@ final class ParentMonitor: Monitor {
         private func closeSession() {
             endTalk()
             if video != nil { videoEpoch += 1 }
+            video?.remove(pictures)
             video = nil
             audio = nil
             packets = -1
@@ -703,12 +760,15 @@ final class ParentMonitor: Monitor {
         func state() -> BabyState {
             let now = monotonicMs()
             let p = pair
+            // In whole seconds, so that the state does not change all the time.
+            let paused = pause.left(now).map { (wallClockMs() + $0.latest) / 1000 * 1000 } ?? 0
             return BabyState(id: id, name: p?.name ?? "", health: health, secondsSilent: watchedUntil > 0 ? Int((now - watchedUntil) / 1000) : 0, route: route,
                 level: talkTrack != nil ? voiceLevel : level, noisy: talkTrack == nil && gate.open, quietSince: quietSince, lastNoise: lastNoise, sounds: sounds,
                 battery: latest.bat, charging: latest.chg, micOk: micOk, stopped: stopped, outdated: outdated, videoAllowed: videoAllowed,
                 videoOn: latest.video == true, videoEpoch: videoEpoch, videoLimit: latest.lim, soundOn: latest.sound == true, hasSoundFile: hasFile, files: stored,
                 soundFailed: soundFailed, sending: sending, symbol: p?.symbol ?? "", photo: p?.photo ?? "", loud: loud, gaps: gaps, alarmAt: alarmAt,
-                talking: talkTrack != nil)
+                talking: talkTrack != nil, pictureAge: pictureAge, pausedLatest: paused, light: hasLight ? latest.lit ?? 0 : nil, lightHidden: latest.vis == false,
+                crying: noise.active, movedAt: movedAt)
         }
     }
 }

@@ -101,6 +101,10 @@ final class BabyMonitor: Monitor, SessionListener {
     /** Asked for by a parent phone that seems to be connected already. They replace the old session only when it has answered:
      *  the request alone could be an old one that somebody has recorded. */
     private var candidates: [String: Listener] = [:]
+    /** A browser may watch, but does not replace a parent phone: it never rings. */
+    private var parentConnected: Bool { sessions.contains { !$0.pair.viewer && $0.session.connected } }
+    /** Parents choose the camera, also for browsers. */
+    private var chosen = Want()
     private var rtc: Rtc?
     private var audioSource: RTCAudioSource?
     private var audioTrack: RTCAudioTrack?
@@ -118,7 +122,11 @@ final class BabyMonitor: Monitor, SessionListener {
     private let motion = MotionDetector()
     private let motionSink = MotionSink()
     private var motionLevel = 0
-    /** The app is on the screen. Only then an iPhone lets it use the camera. */
+    private var movedAt: Int64 = 0
+    /** Night light: percent, and when it goes off by itself. */
+    private var light = 0
+    private var lightUntil: Int64 = 0
+    /** The app is on the screen. Only then an iPhone lets it use the camera, and only then there can be a light. */
     var visible = true { didSet { if visible != oldValue { onSettings() } } }
 
     /** WebRTC has handed over what the microphone hears. Until then nobody can tell whether it is dead. */
@@ -138,6 +146,7 @@ final class BabyMonitor: Monitor, SessionListener {
             DispatchQueue.main.async {
                 guard let s = self, s.motionLevel > 0, s.motion.onImage(monotonicMs(), luma: image, level: s.motionLevel) else { return }
                 s.log.add(.motion)
+                s.movedAt = wallClockMs()
                 s.sessions.filter { $0.want.motion }.forEach { $0.session.send(Ctl(k: Ctl.event, name: "motion")) }
             }
         }
@@ -308,7 +317,7 @@ final class BabyMonitor: Monitor, SessionListener {
             }
             limitVideo() // first, because it can switch off the camera
             var message = Live(k: Live.heartbeat, n: beat, bat: power.percent, chg: power.charging, hot: power.hot, mic: ok ? "ok" : status.rawValue,
-                video: cameraConfig != nil, sound: sound.on)
+                video: cameraConfig != nil, sound: sound.on, lit: light, vis: visible)
             for l in sessions {
                 message.lim = l.session.videoLimit
                 l.session.send(message)
@@ -332,6 +341,12 @@ final class BabyMonitor: Monitor, SessionListener {
                 tearDown()
                 build()
             }
+            if cameraConfig != nil && now - motionSink.seen.get() > 20_000 {
+                Diag.log("the camera delivers nothing, starting it again")
+                cameraBlockedUntil = now + 2_000
+                applyWants()
+            }
+            if light > 0 && lightUntil > 0 && lightUntil <= now { light = 0; changed() }
             if cameraConfig == nil && cameraBlockedUntil > 0 && cameraBlockedUntil <= now { cameraBlockedUntil = 0; applyWants() }
         }
         for l in sessions where now - l.lastHeard > (l.session.connected ? 45_000 : 60_000) { drop(l.pair.id, "silent") }
@@ -342,17 +357,18 @@ final class BabyMonitor: Monitor, SessionListener {
 
     private func watchAlone(_ now: Int64) {
         let reach = settings.reach
-        let connected = sessions.contains { $0.session.connected }
+        let connected = parentConnected
         if connected { parentSeen = now }
-        let unpaired = !store.data.pairs.contains { $0.role == .baby }
+        let unpaired = !store.data.pairs.contains { $0.role == .baby && !$0.viewer }
+        let recording = sessions.contains { $0.session.connected } // also for a browser, and then we hear the same
 
         // Always while nobody is connected: an open microphone is also what keeps the app running behind the lock screen.
-        if !connected && ownMicrophone == nil && now - ownMicrophoneAt > 3_000 && Permissions.microphone {
+        if !recording && ownMicrophone == nil && now - ownMicrophoneAt > 3_000 && Permissions.microphone {
             ownMicrophoneAt = now
             mic.reset()
             let own = OwnMicrophone { [weak self] samples, rate in self?.heard(samples, rate) }
             if own.running { ownMicrophone = own }
-        } else if connected, let own = ownMicrophone {
+        } else if recording, let own = ownMicrophone {
             own.stop()
             ownMicrophone = nil
             mic.reset()
@@ -385,10 +401,9 @@ final class BabyMonitor: Monitor, SessionListener {
         recognizer.active = now - lastAudible < 1200 && (!sessions.isEmpty || alone)
         let verdict = recognizer.verdict()
         let above = floor.onLevel(now, db: level, playing: sound.on, changedAt: sound.changedAt)
-        if ownMicrophone != nil {
-            let threshold = NoiseGate.threshold(settings.sensitivity)
-            _ = noise.onLevel(now, db: level, threshold: threshold, floor: above, counts: level >= threshold, late: false)
-        }
+        let threshold = NoiseGate.threshold(settings.sensitivity)
+        noise.onLevel(now, db: level, threshold: threshold, floor: above, counts: level >= threshold, late: false,
+            baby: verdict?.kind.human == true, patient: settings.quietLater)
         let message = Live(k: Live.level, db: level, snd: verdict?.kind.id, oth: verdict?.other == true ? true : nil, flr: above)
         sessions.forEach { $0.session.send(message) }
     }
@@ -397,7 +412,12 @@ final class BabyMonitor: Monitor, SessionListener {
 
     private func applyWants() {
         let now = monotonicMs()
-        let wants: [Want] = sessions.map { var w = $0.want; w.video = $0.picture; return w }
+        // Browsers come last and only get the picture that the parents have chosen.
+        let wants: [Want] = (sessions.filter { !$0.pair.viewer } + sessions.filter { $0.pair.viewer }).map { l in
+            var w = l.pair.viewer ? Want(boost: chosen.boost, camera: chosen.camera) : l.want
+            w.video = l.picture
+            return w
+        }
         let watching = wants.filter { $0.video }
         let needed = videoAllowed && !power.hot && now >= cameraBlockedUntil && wants.contains { $0.video || $0.motion }
         var config: CameraConfig?
@@ -424,12 +444,13 @@ final class BabyMonitor: Monitor, SessionListener {
     private func createCamera() {
         guard let r = rtc else { return }
         let source = r.factory.videoSource()
-        source.adaptOutputFormat(toWidth: 1280, height: 720, fps: 20)
+        source.adaptOutputFormat(toWidth: Int32(Camera.width), height: Int32(Camera.height), fps: 20)
         videoSource = source
         let track = r.factory.videoTrack(with: source, trackId: "picture")
         track.add(motionSink)
         videoTrack = track
         motion.reset()
+        motionSink.seen.set(monotonicMs())
         camera = Camera(source: source) { [weak self] in
             guard let s = self, s.camera != nil else { return }
             s.cameraBlockedUntil = monotonicMs() + 15_000
@@ -473,17 +494,20 @@ final class BabyMonitor: Monitor, SessionListener {
     private func sendCaps(_ l: Listener) {
         l.sharedKey = workingRelayKey(l)
         let s = settings
+        if l.pair.viewer { return l.session.send(Ctl(k: Ctl.caps, name: s.babyName.isEmpty ? nil : s.babyName, videoAllowed: videoAllowed)) }
         l.session.send(Ctl(k: Ctl.caps, name: s.babyName.isEmpty ? nil : s.babyName, videoAllowed: videoAllowed, hasFile: false, relayKey: l.sharedKey,
-            symbol: s.babySymbol.isEmpty ? nil : s.babySymbol, photo: s.babyPhoto.isEmpty ? nil : s.babyPhoto, files: store.data.files))
+            symbol: s.babySymbol.isEmpty ? nil : s.babySymbol, photo: s.babyPhoto.isEmpty ? nil : s.babyPhoto, files: store.data.files, light: true))
     }
 
     func onCtl(_ session: Session, message: Ctl) {
         guard let l = of(session) else { return }
         l.lastHeard = monotonicMs()
+        if l.pair.viewer && message.k != Ctl.want { return }
         switch message.k {
         case Ctl.want:
             guard let want = message.want else { return }
             l.want = want
+            if !l.pair.viewer { chosen = want }
             applyWants()
         case Ctl.talk:
             let on = message.on == true
@@ -504,6 +528,13 @@ final class BabyMonitor: Monitor, SessionListener {
             else if let s = source { sound.play(s, percent: message.volume ?? 50, minutes: message.minutes ?? 0, now: monotonicMs()) }
             else { session.send(Ctl(k: Ctl.event, name: "soundFailed")) }
             changed()
+        case Ctl.light:
+            let before = light
+            light = min(max(message.volume ?? 0, 0), 100)
+            let minutes = message.minutes ?? 0
+            lightUntil = (1...1440).contains(minutes) ? monotonicMs() + Int64(minutes) * 60_000 : 0
+            if before == 0 && light > 0 { log.add(.light, l.pair.name) }
+            changed()
         case Ctl.get:
             let photo = settings.babyPhoto
             if !photo.isEmpty && photo == message.file && blobs.has(photo) {
@@ -521,8 +552,9 @@ final class BabyMonitor: Monitor, SessionListener {
 
     private func onTalking() { sound.ducked = sessions.contains { $0.talking } }
 
-    func onFile(_ session: Session, message: FileMessage) { of(session)?.files?.onMessage(message) }
-    func onFileData(_ session: Session, data: Data) { of(session)?.files?.onData(data) }
+    private func filesOf(_ session: Session) -> FileReceiver? { of(session).flatMap { $0.pair.viewer ? nil : $0.files } }
+    func onFile(_ session: Session, message: FileMessage) { filesOf(session)?.onMessage(message) }
+    func onFileData(_ session: Session, data: Data) { filesOf(session)?.onData(data) }
     func onTracks(_ session: Session, audio: RTCAudioTrack?, video: RTCVideoTrack?) {}
 
     func onState(_ session: Session, connected: Bool, failed: Bool) {
@@ -543,12 +575,17 @@ final class BabyMonitor: Monitor, SessionListener {
 
     func fill(_ state: inout UiState) {
         let connected = sessions.filter { $0.session.connected }
-        state.listeners = connected.map { ListenerState(id: $0.pair.id, name: $0.pair.name, route: $0.route, watching: $0.watching, talking: $0.talking) }
+        state.listeners = connected.map { ListenerState(id: $0.pair.id, name: $0.pair.name, route: $0.route, watching: $0.watching, talking: $0.talking, viewer: $0.pair.viewer) }
         state.micLevel = ownMicrophone != nil || !connected.isEmpty ? level : nil
         state.alone = alone
         state.micOk = micWasOk
         state.cameraOn = cameraConfig != nil
         state.soundOn = sound.on
         state.hot = power.hot
+        state.light = light
+        state.noisy = noise.active
+        state.movedAt = movedAt
+        state.battery = power.percent
+        state.charging = power.charging
     }
 }

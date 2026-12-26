@@ -251,6 +251,47 @@ final class LogicTests: XCTestCase {
         feed(30_000, 60_000, -60); feed(60_000, 62_000, -20); XCTAssertEqual(2, alerts)
     }
 
+    /** Runs a gate in steps of 250 ms. Returns after how many seconds it alerts, or nil. */
+    private func alertAfter(_ seconds: Int, patient: Bool = false, baby: Bool = false, _ level: (Int) -> Float) -> Float? {
+        let gate = NoiseGate()
+        return (0..<(seconds * 4)).first { gate.onLevel(100_000 + Int64($0) * 250, db: level($0), thresholdDb: -40, baby: baby, patient: patient) }.map { Float($0) / 4 }
+    }
+
+    func testClicksAreNoBaby() throws {
+        for every in [3, 4, 5, 8, 12, 28] { XCTAssertNil(alertAfter(1800) { $0 % every == 0 ? -10 : -70 }, "click every \(every) reports") }
+        XCTAssertNil(alertAfter(1800) { $0 % 40 < 2 ? -10 : -70 }, "a click on the border of two reports, now and then")
+        XCTAssertEqual(1, alertAfter(60) { $0 % 6 < 5 ? -10 : -70 }, "crying")
+        XCTAssertLessThanOrEqual(try XCTUnwrap(alertAfter(60) { $0 % 12 < 2 ? -35 : -70 }), 4, "short whimpers")
+        XCTAssertLessThanOrEqual(try XCTUnwrap(alertAfter(60) { $0 % 2 == 0 ? -10 : -70 }), 9, "so many clicks that they are a noise")
+        XCTAssertLessThanOrEqual(try XCTUnwrap(alertAfter(60, baby: true) { $0 % 6 == 0 ? -10 : -70 }), 3, "recognised as a baby")
+        XCTAssertNil(alertAfter(60) { $0 == 20 ? -5 : -70 }, "a bang")
+    }
+
+    func testLouderRingsSooner() throws {
+        func grizzle(_ db: Float) throws -> Float { try XCTUnwrap(alertAfter(120, patient: true) { $0 % 4 < 2 ? db : -70 }) }
+        XCTAssertLessThanOrEqual(try grizzle(-20), 1.5)
+        XCTAssertTrue((3...8).contains(try grizzle(-34)))
+        XCTAssertTrue((15...25).contains(try grizzle(-40)))
+        XCTAssertTrue((8...13).contains(try XCTUnwrap(alertAfter(60, patient: true) { _ in -40 })), "quiet, but without a pause")
+        XCTAssertLessThanOrEqual(try XCTUnwrap(alertAfter(60) { _ in -40 }), 1, "without the option as before")
+        XCTAssertEqual(6, try XCTUnwrap(alertAfter(60, patient: true) { $0 < 20 ? -40 : -10 }), accuracy: 1, "the scream at the end counts at once")
+    }
+
+    func testAlertsWaitUntilTheBabySleeps() {
+        let min: Int64 = 60_000
+        let pause = AlertPause()
+        XCTAssertFalse(pause.on); XCTAssertFalse(pause.update(0, noisy: true)); XCTAssertNil(pause.left(0))
+        pause.start(0)
+        XCTAssertEqual(5 * min, pause.left(0)?.quiet); XCTAssertEqual(45 * min, pause.left(0)?.latest)
+        XCTAssertFalse(pause.update(4 * min, noisy: true)); XCTAssertFalse(pause.update(8 * min, noisy: false)); XCTAssertTrue(pause.on)
+        XCTAssertEqual(1 * min, pause.left(8 * min)?.quiet); XCTAssertEqual(37 * min, pause.left(8 * min)?.latest)
+        XCTAssertTrue(pause.update(9 * min, noisy: false)); XCTAssertFalse(pause.on); XCTAssertFalse(pause.update(9 * min + 1, noisy: false))
+        pause.start(0)
+        for t in 0..<45 { XCTAssertFalse(pause.update(Int64(t) * min, noisy: true)) }
+        XCTAssertTrue(pause.update(45 * min, noisy: true), "not for the whole night, however much it cries")
+        pause.start(0); pause.stop(); XCTAssertFalse(pause.update(50 * min, noisy: false))
+    }
+
     func testSoothingSoundIsNotTheBaby() {
         let limit = NoiseGate.threshold(50)
         var random = Seeded(3)

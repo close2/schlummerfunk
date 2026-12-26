@@ -14,9 +14,11 @@ struct Invite: Codable, Equatable {
 
     var secret: Data { Data(base64Url: s) ?? Data() }
 
-    func encode() -> String { Invite.prefix + Data(Wire.encode(self).utf8).base64Url }
+    func encode(prefix: String = Invite.prefix) -> String { prefix + Data(Wire.encode(self).utf8).base64Url }
 
     static let prefix = "schlummerfunk://pair?d="
+    /** Shown by a browser that wants to watch: `pk` is its own key, and the baby phone scans the code. */
+    static let watch = "schlummerfunk://watch?d="
     static let lifetimeSeconds: Int64 = 300
 
     static func create(name: String, server: String, relayKey: String?, lan: [String], nowSeconds: Int64) -> Invite {
@@ -24,7 +26,7 @@ struct Invite: Codable, Equatable {
             relayKey: relayKey, lan: lan)
     }
 
-    static func decode(_ text: String) -> Invite? {
+    static func decode(_ text: String, prefix: String = Invite.prefix) -> Invite? {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard t.hasPrefix(prefix), t.count < 8192, let data = Data(base64Url: String(t.dropFirst(prefix.count))),
               let json = String(data: data, encoding: .utf8), let invite = Wire.decode(Invite.self, json),

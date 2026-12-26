@@ -36,6 +36,9 @@ from your computer and passes its connection on to the server, byte for byte. It
 | **Vanish without a word** | the same, and find the baby phone again after **Start** |
 | **Stop on purpose** | give a gentle hint, no alarm |
 | on the phone: picture on | show the test picture with a running clock |
+| … then *stands still* | cover the picture with a hint after 5 seconds, and show it again when you untick it |
+| on the phone: night light | the log here says “night light: 30 %”; without *app on the screen* the phone says that it cannot be seen |
+| Sound: *crying*, on the phone “No noise alerts until the baby sleeps” | stay quiet, and still ring at **Vanish without a word** |
 | on the phone: hold to talk | be heard from this computer; the page shows “TALKING” |
 | **Report motion** (motion watching on) | raise the motion alert |
 
@@ -58,6 +61,7 @@ take a call. The sound must go on, or the phone must ring.
 | *picture*, *light*, *brighter*, camera | picture appears, torch goes on, front and back camera switch |
 | **Hold to talk** | your voice comes out of the phone |
 | **Sound on** (white, pink, brown) | the phone plays it; **Sound off** ends it |
+| **Light on** | the screen of the phone glows red, and comes up slowly |
 | **Ask for a repair**, **Start a new session** | sound returns within seconds |
 | *freeze* | after about 45 s the phone drops this parent phone |
 | on the phone: stop monitoring | “stopped on purpose on the baby phone” |
@@ -70,4 +74,5 @@ take a call. The sound must go on, or the phone must ring.
   `local network`, choose “this computer's microphone” once (baby) or press “Hold to talk” once (parent).
 - Not covered: finding each other in the local network without the server, sending sound files and photos,
   several servers at once.
+- A browser that watches is something else: open `https://<server>/watch` and scan its code with the phone as baby phone.
 - Baby and parent in two tabs talk to each other as well. [`selftest.js`](selftest.js) does that automatically and checks the page.

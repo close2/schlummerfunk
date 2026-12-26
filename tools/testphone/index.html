@@ -121,6 +121,10 @@ It speaks the same protocol as the apps: the same server, the same encryption, a
           <select id="videoSource"><option value="pattern">test picture</option><option value="camera">this computer's camera</option></select>
           <button id="motion">Report motion</button>
         </div>
+        <div class="row">
+          <label><input type="checkbox" id="still"> stands still</label>
+          <label><input type="checkbox" id="vis" checked> app on the screen (night light can be seen)</label>
+        </div>
       </div>
     </div>
     <div>
@@ -205,6 +209,11 @@ It speaks the same protocol as the apps: the same server, the same encryption, a
         <label>volume <input type="number" id="s-volume" min="0" max="100" value="40" style="width:64px"></label>
         <label>minutes <input type="number" id="s-minutes" min="0" max="600" value="0" style="width:64px"></label>
         <button id="s-on">Sound on</button><button id="s-off">Sound off</button>
+      </div>
+      <div class="row">
+        <label>night light <input type="range" id="n-percent" min="5" max="100" value="30"></label>
+        <label>minutes <input type="number" id="n-minutes" min="0" max="600" value="0" style="width:64px"></label>
+        <button id="n-on">Light on</button><button id="n-off">Light off</button>
       </div>
     </div>
   </div>
@@ -838,7 +847,7 @@ class BabySession {
   }
   repeatOffer() { if (this.lastOffer) this.send('offer', { sdp: this.lastOffer, re: this.offerNumber, name: settings.name }); }
   caps() {
-    sendJson(this.ctl, { k: 'caps', videoAllowed: $('videoAllowed').checked, hasFile: false, name: 'Test baby', symbol: '🧸' });
+    sendJson(this.ctl, { k: 'caps', videoAllowed: $('videoAllowed').checked, hasFile: false, name: 'Test baby', symbol: '🧸', light: true });
   }
   async onSignal(s) {
     if (this.closed) return;
@@ -869,13 +878,16 @@ class BabySession {
     } else if (m.k === 'sound') {
       this.sound = m.on ? `${m.name}, volume ${m.volume}, ${m.minutes || 0} min` : null;
       log('soothing sound:', this.sound || 'off');
+    } else if (m.k === 'light') {
+      this.monitor.light = Math.max(0, Math.min(100, m.volume || 0));
+      log('night light:', this.monitor.light ? `${this.monitor.light} %, ${m.minutes || 0} min` : 'off');
     } else log('control message:', JSON.stringify(m));
     render();
   }
   async applyVideo() {
     const on = this.want.video === true && $('videoAllowed').checked;
     const track = on ? await this.monitor.room.video($('videoSource').value) : null;
-    if (!this.closed) this.video.sender.replaceTrack(track).catch(() => {});
+    if (!this.closed) this.video.sender.replaceTrack($('still').checked ? null : track).catch(() => {});
     this.sendingVideo = on;
   }
   close() {
@@ -968,7 +980,8 @@ class BabyMonitor {
         if (!s) continue;
         if (!frozen) {
           sendJson(s.live, { k: 'hb', n: this.beat, bat: Math.max(0, Math.min(100, +$('bat').value || 0)), chg: $('chg').checked, hot: $('hot').checked,
-            mic: $('mic').value, video: s.sendingVideo === true, sound: false });
+            mic: $('mic').value, video: s.sendingVideo === true, sound: false,
+            lit: this.light || 0, vis: $('vis').checked });
         }
         readStats(s.pc).then(r => { s.route = r.route; }).catch(() => {});
         if (now() - s.lastHeard > (s.state === 'connected' ? 45000 : 60000)) {
@@ -1338,10 +1351,11 @@ function render() {
       $('l-packets').textContent = String(l.packets);
       const h = l.hb;
       $('l-hb').textContent = h ? `#${h.n}, ${Math.round((now() - l.lastBeat) / 100) / 10} s ago · battery ${h.bat}%${h.chg ? ' charging' : ''}${h.hot ? ' HOT' : ''} · microphone ${h.mic ?? 'ok'}`
-        + ` · picture ${h.video ? 'on' : 'off'} · sound ${h.sound ? 'on' : 'off'}${h.lim != null ? ` · limit ${h.lim} kbit/s` : ''}` : '—';
+        + ` · picture ${h.video ? 'on' : 'off'} · sound ${h.sound ? 'on' : 'off'}${h.lim != null ? ` · limit ${h.lim} kbit/s` : ''}`
+        + (h.lit ? ` · night light ${h.lit}%${h.vis === false ? ' (cannot be seen)' : ''}` : '') : '—';
       const c = l.caps;
       $('l-caps').textContent = c ? `${c.symbol || ''} ${c.name || ''} · picture ${c.videoAllowed ? 'allowed' : 'not allowed'}`
-        + `${c.files ? ` · ${c.files.length} stored sounds` : ''}${c.loud ? ' · other apps can make a sound' : ''}` : '—';
+        + `${c.files ? ` · ${c.files.length} stored sounds` : ''}${c.loud ? ' · other apps can make a sound' : ''}${c.light ? ' · has a night light' : ''}` : '—';
       $('l-event').textContent = l.event || '—';
       const db = l.level?.db;
       $('l-db').textContent = db != null ? `${Math.round(db)} dBFS` : '—';
@@ -1411,6 +1425,9 @@ function init() {
     const sound = on => sendJson(listener?.ctl, { k: 'sound', on, name: $('s-name').value, volume: +$('s-volume').value, minutes: +$('s-minutes').value });
     $('s-on').onclick = () => sound(true);
     $('s-off').onclick = () => sound(false);
+    const light = on => sendJson(listener?.ctl, { k: 'light', volume: on ? +$('n-percent').value : 0, minutes: on ? +$('n-minutes').value : 0 });
+    $('n-on').onclick = () => light(true);
+    $('n-off').onclick = () => light(false);
   }
   render();
 }

@@ -78,6 +78,10 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     await until('talk ends', async () => !(await text(B, '#baby-sessions')).includes('TALKING'));
     await P.click('#s-on');
     await until('sound wish', async () => (await text(B, '#baby-sessions')).includes('sound: white'));
+    await P.click('#n-on'); await B.click('#vis');
+    await until('night light', async () => (await text(P, '#l-hb')).includes('night light 30% (cannot be seen)'));
+    await P.click('#n-off');
+    await until('night light off', async () => !(await text(P, '#l-hb')).includes('night light'));
     await until('baby counts heartbeats', async () => /heartbeats received: [1-9]/.test(await text(B, '#baby-sessions')));
 
     // Repair

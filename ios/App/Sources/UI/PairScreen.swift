@@ -94,13 +94,75 @@ struct PairScreen: View {
     }
 }
 
-/** Reads a QR code with the camera. */
+/** Baby phone: scans the code that a browser shows. */
+struct WatchScreen: View {
+    @EnvironmentObject var engine: Engine
+    @Binding var shown: Bool
+    @State private var scanning = false
+    @State private var noCamera = false
+
+    private var address: String {
+        var server = engine.state.settings.server
+        while server.hasSuffix("/") { server.removeLast() }
+        return (server.hasPrefix("ws") ? "http" + server.dropFirst(2) : server) + "/watch"
+    }
+
+    var body: some View {
+        NavigationStack {
+            Page(title: L("watch_add")) {
+                switch engine.state.pairing?.phase {
+                case .searching: HStack { ProgressView().tint(.moon); Text(L("watch_searching")) }
+                case .done:
+                    Label(L("pair_done", engine.state.pairing?.peerName ?? ""), systemImage: "checkmark.circle.fill").font(.headline).foregroundColor(.good)
+                    Button(L("ok")) { shown = false }.buttonStyle(BigButtonStyle())
+                case .none: join
+                case .expired: Problem(L("pair_expired")); join
+                case .outdated: Problem(L("pair_outdated")); join
+                case .full: Problem(L("watch_full"))
+                default: Problem(L("pair_invalid")); join
+                }
+            }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button(L("back")) { shown = false } } }
+        }
+        .tint(.moon)
+        .preferredColorScheme(.dark)
+    }
+
+    @ViewBuilder private var join: some View {
+        Text(L("watch_open"))
+        Text(address).font(.title3.weight(.semibold)).foregroundColor(.sky).textSelection(.enabled)
+        Text(L("watch_scan"))
+        if scanning {
+            CodeScanner(prefix: Invite.watch) { code in
+                scanning = false
+                engine.joinInvite(code)
+            }.frame(height: 320).clipShape(RoundedRectangle(cornerRadius: 16))
+        } else {
+            Button(L("pair_scan")) {
+                Permissions.askCamera { ok in
+                    scanning = ok
+                    noCamera = !ok
+                }
+            }.buttonStyle(BigButtonStyle())
+        }
+        if noCamera {
+            Problem(L("bad_camera"))
+            Button(L("fix")) { openSettings() }.buttonStyle(QuietButtonStyle())
+        }
+        Button(L("pair_paste")) { engine.joinInvite(UIPasteboard.general.string ?? "") }.buttonStyle(QuietButtonStyle())
+        Note(L("watch_text"))
+    }
+}
+
+/** Reads a QR code with the camera. [prefix]: how the wanted code begins. */
 struct CodeScanner: UIViewControllerRepresentable {
+    var prefix = Invite.prefix
     var onCode: (String) -> Void
 
     func makeUIViewController(context: Context) -> Controller {
         let c = Controller()
         c.onCode = onCode
+        c.prefix = prefix
         return c
     }
 
@@ -108,6 +170,7 @@ struct CodeScanner: UIViewControllerRepresentable {
 
     final class Controller: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
         var onCode: (String) -> Void = { _ in }
+        var prefix = Invite.prefix
         private let session = AVCaptureSession()
         private var preview: AVCaptureVideoPreviewLayer?
         private var done = false
@@ -146,7 +209,7 @@ struct CodeScanner: UIViewControllerRepresentable {
         }
 
         func metadataOutput(_ output: AVCaptureMetadataOutput, didOutput metadataObjects: [AVMetadataObject], from connection: AVCaptureConnection) {
-            guard !done, let code = (metadataObjects.first as? AVMetadataMachineReadableCodeObject)?.stringValue, code.hasPrefix(Invite.prefix) else { return }
+            guard !done, let code = (metadataObjects.first as? AVMetadataMachineReadableCodeObject)?.stringValue, code.hasPrefix(prefix) else { return }
             done = true
             onCode(code)
         }

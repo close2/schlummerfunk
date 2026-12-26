@@ -12,6 +12,9 @@ struct RootView: View {
 
     var body: some View {
         let s = engine.state
+        let lit = s.running && s.role == .baby && s.light > 0
+        // Only a noisy baby: then the night screen itself is the signal, if the parents want that.
+        let wakes = s.ringing && !(s.settings.brighten && s.problems.allSatisfy { $0.reason == .noise })
         ZStack {
             NavigationStack {
                 Group {
@@ -26,8 +29,9 @@ struct RootView: View {
         }
         .preferredColorScheme(.dark)
         .fullScreenCover(isPresented: $pairing, onDismiss: { engine.endPairing() }) { PairScreen(shown: $pairing) }
+        .fullScreenCover(isPresented: $engine.addingBrowser, onDismiss: { engine.endPairing() }) { WatchScreen(shown: $engine.addingBrowser) }
         .onOpenURL { url in
-            // The camera of the phone has read the code of a baby phone.
+            // The camera of the phone has read the code of a baby phone. Never the code of a browser: a link must not be enough to let somebody watch.
             guard url.absoluteString.hasPrefix(Invite.prefix), s.role != .baby else { return }
             if s.role == nil { engine.setRole(.parent) }
             engine.joinInvite(url.absoluteString)
@@ -35,12 +39,15 @@ struct RootView: View {
         }
         .onReceive(clockTick) { _ in
             // The screen stays on, but black: only an app on the screen may use the camera, and nothing puts it to sleep.
-            let keep = s.running && s.settings.nightScreen
+            let keep = (s.running && s.settings.nightScreen) || lit
             touched = max(touched, TouchSeen.watch())
             if UIApplication.shared.isIdleTimerDisabled != keep { UIApplication.shared.isIdleTimerDisabled = keep }
-            if keep && !night && !pairing && !s.ringing && phase == .active && Date().timeIntervalSince(touched) > 45 && readPower().charging { night = true }
+            let watching = s.babies.contains { b in b.videoOn && s.pairs.contains { $0.id == b.id && $0.want.video } }
+            if keep && !night && !pairing && !engine.addingBrowser && !s.ringing && !watching && phase == .active && Date().timeIntervalSince(touched) > 45
+                && (lit || readPower().charging) { night = true }
         }
-        .onChange(of: s.ringing) { ringing in if ringing { night = false; touched = Date() } }
+        .onChange(of: wakes) { wakes in if wakes { night = false; touched = Date() } }
+        .onChange(of: lit) { lit in if lit && !pairing && !engine.addingBrowser { night = true } }
         .onChange(of: s.running) { running in
             touched = Date()
             if !running { night = false; UIApplication.shared.isIdleTimerDisabled = false }
@@ -111,7 +118,7 @@ struct HomeScreen: View {
     var body: some View {
         let s = engine.state
         let role = s.role ?? .parent
-        let own = s.pairs.filter { $0.role == role }
+        let own = s.pairs.filter { $0.role == role && !$0.viewer }
         Page(title: L(role == .baby ? "role_baby" : "role_parent")) {
             if own.isEmpty { Note(L(role == .baby ? "first_baby" : "first_parent"), color: .ink) }
             PairList(pairing: $pairing)
@@ -174,12 +181,13 @@ struct PairList: View {
     var body: some View {
         let s = engine.state
         let role = s.role ?? .parent
-        let own = s.pairs.filter { $0.role == role }
+        let all = s.pairs.filter { $0.role == role }
+        let own = all.filter { !$0.viewer }
         Card {
-            if !own.isEmpty { Text(L("pairs")).font(.headline) }
-            ForEach(own) { p in
+            if !all.isEmpty { Text(L("pairs")).font(.headline) }
+            ForEach(all) { p in
                 HStack(spacing: 12) {
-                    if role == .parent { Face(symbol: p.symbol, photo: p.photo, size: 36) } else { Image(systemName: "iphone").foregroundColor(.sky).frame(width: 36) }
+                    if role == .parent { Face(symbol: p.symbol, photo: p.photo, size: 36) } else { Image(systemName: p.viewer ? "tv" : "iphone").foregroundColor(.sky).frame(width: 36) }
                     Text(p.name)
                     Spacer()
                     if role == .parent { Button { editing = p } label: { Image(systemName: "pencil") }.foregroundColor(.sky).padding(.horizontal, 6) }
@@ -192,12 +200,23 @@ struct PairList: View {
                     pairing = true
                 }.buttonStyle(own.isEmpty ? AnyButtonStyle(BigButtonStyle()) : AnyButtonStyle(QuietButtonStyle()))
             }
+            if !own.isEmpty { AddBrowserButton() }
         }
         .alert(L("remove_question", removing?.name ?? ""), isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })) {
             Button(L("remove"), role: .destructive) { if let p = removing { engine.removePair(p.id) } }
             Button(L("cancel"), role: .cancel) {}
         } message: { Text(L("remove_text")) }
         .sheet(item: $editing) { p in ProfileScreen(pair: p) }
+    }
+}
+
+/** Baby phone: lets a browser watch. */
+struct AddBrowserButton: View {
+    @EnvironmentObject var engine: Engine
+    var body: some View {
+        if engine.state.role == .baby && !engine.state.settings.server.isEmpty {
+            Button(L("watch_add")) { engine.addingBrowser = true }.buttonStyle(QuietButtonStyle())
+        }
     }
 }
 
@@ -208,23 +227,31 @@ struct AnyButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View { make(configuration) }
 }
 
-/** Black, so that the bedroom stays dark while the screen stays on. */
+/**
+ * Black, so that the bedroom stays dark while the screen stays on. It can also glow: as the night light of the baby phone,
+ * or gently for the parents when the baby is heard. Both come and go slowly.
+ */
 struct NightScreen: View {
     @EnvironmentObject var engine: Engine
     @Binding var night: Bool
     @State private var before: CGFloat = 0.5
     @State private var hint = true
+    /** From 0, black, to 1. */
+    @State private var glow = 0.0
+    @State private var heardAt = Date.distantPast
+    private let step = 0.2
+    private let slowly = Timer.publish(every: 0.2, on: .main, in: .common).autoconnect()
 
     var body: some View {
         let s = engine.state
         ZStack {
-            Color.black.ignoresSafeArea()
+            background(s).ignoresSafeArea()
             if hint {
                 VStack(spacing: 10) {
                     Image(systemName: "moon.stars.fill").font(.largeTitle)
                     Text(L(s.role == .baby ? "status_title_baby" : "status_title_parent"))
                     Text(L("night_leave")).font(.footnote)
-                }.foregroundColor(Color.white.opacity(0.22)).multilineTextAlignment(.center).padding(40)
+                }.foregroundColor(glow > 0.03 ? .black : Color.white.opacity(0.22)).multilineTextAlignment(.center).padding(40)
             }
         }
         .contentShape(Rectangle())
@@ -240,7 +267,25 @@ struct NightScreen: View {
             UIScreen.main.brightness = 0
             fade()
         }
+        .onReceive(slowly) { _ in change(s) }
         .onDisappear { UIScreen.main.brightness = before }
+    }
+
+    private func background(_ s: UiState) -> Color {
+        let share = min(glow * 4, 1) * (0.4 + 0.6 * glow)
+        let (r, g, b) = s.role == .baby ? (0xC0, 0x18, 0x00) : (0x7A, 0x55, 0x22)
+        return Color(red: Double(r) / 255 * share, green: Double(g) / 255 * share, blue: Double(b) / 255 * share)
+    }
+
+    private func change(_ s: UiState) {
+        let baby = s.role == .baby
+        if !baby && s.settings.brighten && s.babies.contains(where: { $0.noisy && $0.pausedLatest == 0 }) { heardAt = Date() }
+        let target = baby ? Double(s.light) / 100 : Date().timeIntervalSince(heardAt) < 20 ? 1 : 0
+        if target == glow { return }
+        let most = step / (baby ? 4 : 20)
+        glow += min(max(target - glow, -most), most)
+        if abs(target - glow) < 0.0001 { glow = target }
+        UIScreen.main.brightness = CGFloat(glow * 0.3)
     }
 
     private func fade() {

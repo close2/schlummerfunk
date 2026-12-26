@@ -27,8 +27,10 @@ struct SettingsScreen: View {
             }
             Card {
                 Switch(L("night_screen"), L("night_screen_text_ios"), on: $s.nightScreen)
+                if state.role == .parent && s.nightScreen { Switch(L("brighten"), L("brighten_text"), on: $s.brighten) }
                 Switch(L("watchdog"), L("watchdog_text"), on: $s.watchdog)
             }
+            SmartHomeSection(s: $s)
             Card {
                 Text(L("network")).font(.headline)
                 Text(L("server")).font(.subheadline)
@@ -53,7 +55,11 @@ struct SettingsScreen: View {
                 loaded = true
             }
         }
-        .onChange(of: s) { new in if loaded && serverOk && keyOk && new != engine.state.settings { engine.save(new) } }
+        .onChange(of: s) { new in
+            var new = new
+            new.home = engine.state.settings.home // has its own way to be saved
+            if loaded && serverOk && keyOk && new != engine.state.settings { engine.save(new) }
+        }
         .sheet(isPresented: $profile, onDismiss: { s.babyName = engine.state.settings.babyName; s.babySymbol = engine.state.settings.babySymbol; s.babyPhoto = engine.state.settings.babyPhoto }) {
             ProfileScreen(pair: nil)
         }
@@ -74,6 +80,7 @@ struct SettingsScreen: View {
             Slider(value: Binding(get: { Double(s.gainPercent) }, set: { s.gainPercent = Int($0) }), in: 50...800, step: 50).tint(.moon)
             Switch(L("filter"), L("filter_text"), on: $s.filterOthers)
             Switch(L("noise_alert"), on: $s.noiseAlert)
+            Switch(L("quiet_later"), L("quiet_later_text"), on: $s.quietLater)
         }
         Card {
             Text(L("set_alarms")).font(.headline)
@@ -87,6 +94,81 @@ struct SettingsScreen: View {
             Note(L("alarm_volume_text"))
             Button(L("test_alarm")) { engine.testAlarm(true) }.buttonStyle(QuietButtonStyle())
         }
+    }
+}
+
+/** Where a smart home is told what happens. Saves with a short pause, so that nothing connects to half an address. */
+private struct SmartHomeSection: View {
+    @EnvironmentObject var engine: Engine
+    /** The other settings on this screen. */
+    @Binding var s: Settings
+    @State private var h = Home()
+    @State private var loaded = false
+
+    private var brokerOk: Bool { h.broker.isEmpty || Broker.parse(h.broker) != nil }
+    private var webhookOk: Bool { h.webhook.isEmpty || Webhook.isUrl(h.webhook) }
+
+    var body: some View {
+        let state = engine.state
+        Card {
+            Text(L("home")).font(.headline)
+            Switch(L("home_on"), L("home_text"), on: $h.on)
+            if h.on {
+                field("home_broker", $h.broker, "home_broker_text", brokerOk)
+                if !h.broker.isEmpty {
+                    field("home_user", $h.user)
+                    Text(L("home_password")).font(.subheadline)
+                    SecureField(L("home_password"), text: $h.password).textFieldStyle(.roundedBorder)
+                    switch state.homeBroker {
+                    case .connected: Note(L("home_connected"), color: .good)
+                    case .refused: Note(L("home_refused"), color: .bad)
+                    case .unreachable: Note(L("home_unreachable"), color: .warn)
+                    case .connecting: Note(L("home_connecting"))
+                    case .none: if !state.running { Note(L("home_later")) }
+                    }
+                }
+                field("home_webhook", $h.webhook, "home_webhook_text", webhookOk)
+                if !h.webhook.isEmpty && webhookOk {
+                    HStack {
+                        Button(L("reach_test")) {
+                            save()
+                            engine.testHome()
+                        }.buttonStyle(QuietButtonStyle())
+                        if let ok = state.homeWebhook { Note(L(ok ? "reach_sent" : "reach_failed"), color: ok ? .good : .bad) }
+                    }
+                }
+                if state.role == .baby { // decides here what is a noise
+                    Text(L("sensitivity")).font(.subheadline)
+                    Slider(value: Binding(get: { Double(s.sensitivity) }, set: { s.sensitivity = Int($0) }), in: 0...100, step: 5).tint(.moon)
+                    Switch(L("quiet_later"), L("quiet_later_text"), on: $s.quietLater)
+                }
+            }
+        }
+        .onAppear {
+            if !loaded {
+                h = state.settings.home
+                loaded = true
+            }
+        }
+        .task(id: h) {
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            if !Task.isCancelled { save() }
+        }
+        .onDisappear { save() }
+    }
+
+    private func save() {
+        var settings = engine.state.settings
+        if !loaded || !brokerOk || !webhookOk || settings.home == h { return }
+        settings.home = h
+        engine.save(settings)
+    }
+
+    @ViewBuilder private func field(_ title: String, _ text: Binding<String>, _ hint: String? = nil, _ ok: Bool = true) -> some View {
+        Text(L(title)).font(.subheadline)
+        TextField(L(title), text: text).textFieldStyle(.roundedBorder).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+        if !ok { Problem(L("invalid")) }
+        if let h = hint { Note(L(h)) }
     }
 }
 
@@ -140,6 +222,9 @@ struct LogScreen: View {
         case .notified: key = "log_notified"
         case .notifyFailed: key = "log_notify_failed"
         case .soundFailed: key = "sound_failed"
+        case .paused: key = "log_paused"
+        case .pauseOver: key = "log_pause_over"
+        case .light: key = "log_light"
         }
         var detail = e.detail
         if e.kind == .sound {

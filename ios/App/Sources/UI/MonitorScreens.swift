@@ -54,12 +54,12 @@ struct BabyScreen: View {
             Interrupted()
             Card {
                 if !s.micOk { Problem(L("status_mic_failed")) }
-                if s.listeners.isEmpty {
+                if s.listeners.allSatisfy({ $0.viewer }) {
                     Label(L(s.alone ? "baby_alone" : "baby_nobody"), systemImage: s.alone ? "paperplane" : "hourglass").foregroundColor(.inkSoft)
                 }
                 ForEach(s.listeners) { l in
                     HStack {
-                        Image(systemName: "ear.fill").foregroundColor(.good)
+                        Image(systemName: l.viewer ? "tv" : "ear.fill").foregroundColor(l.viewer ? .inkSoft : .good)
                         Text(l.name)
                         Spacer()
                         Text(([routeText(l.route)] + (l.watching ? [L("watching")] : []) + (l.talking ? [L("speaks")] : [])).joined(separator: " · "))
@@ -68,7 +68,7 @@ struct BabyScreen: View {
                 }
                 if let level = s.micLevel {
                     LevelBar(db: level, color: .good)
-                    if !s.listeners.isEmpty { Note(L("baby_heard")) }
+                    if s.listeners.contains(where: { !$0.viewer }) { Note(L("baby_heard")) }
                 }
                 if s.cameraOn { Label(L("camera_on"), systemImage: "video.fill").font(.footnote).foregroundColor(.warn) }
                 if s.soundOn { Label(L("sounds"), systemImage: "music.note").font(.footnote).foregroundColor(.inkSoft) }
@@ -79,12 +79,13 @@ struct BabyScreen: View {
                 Note(L("baby_screen_text"))
                 Button(L("dark")) { night = true }.buttonStyle(QuietButtonStyle())
             }
-            if s.pairs.filter({ $0.role == .baby }).count < Limits.maxPairs {
+            if s.pairs.filter({ $0.role == .baby && !$0.viewer }).count < Limits.maxPairs {
                 Button(L("pair_another")) {
                     engine.createInvite()
                     pairing = true
                 }.buttonStyle(QuietButtonStyle())
             }
+            AddBrowserButton()
             StopButton()
         }
     }
@@ -132,7 +133,7 @@ struct BabyCard: View {
     @State private var more = false
     @State private var talking = false
     @State private var noMicrophone = false
-    @State private var ratio: CGFloat = 16.0 / 9
+    @State private var ratio: CGFloat = 4.0 / 3
     @State private var editing = false
 
     private var want: Want { state.pairs.first { $0.id == baby.id }?.want ?? Want() }
@@ -157,6 +158,7 @@ struct BabyCard: View {
             if baby.health == .warning || baby.health == .lost, baby.secondsSilent > 0 { Note(L("silent_for", baby.secondsSilent), color: .warn) }
             LevelBar(db: baby.level, threshold: baby.talking ? nil : NoiseGate.threshold(state.settings.sensitivity), color: baby.talking ? .moon : baby.noisy ? .warn : .sky)
             quiet
+            pause
             if want.video && baby.videoAllowed { video }
             controls
             if more { MoreControls(baby: baby, want: want) }
@@ -186,10 +188,30 @@ struct BabyCard: View {
         if baby.alarmAt > 0 { Note(L("baby_clock", timeText(baby.alarmAt)), color: .warn) }
     }
 
+    @ViewBuilder private var pause: some View {
+        if baby.pausedLatest > 0 {
+            HStack {
+                Note(L("paused", timeText(baby.pausedLatest)), color: .warn)
+                Spacer()
+                Button(L("pause_end")) { engine.pause(baby.id, false) }.buttonStyle(QuietButtonStyle())
+            }
+        } else if baby.health == .ok && (state.settings.noiseAlert || state.settings.playback == .alerts) {
+            Button(L("pause")) { engine.pause(baby.id, true) }.buttonStyle(QuietButtonStyle())
+        }
+    }
+
     @ViewBuilder private var video: some View {
         if baby.videoLimit == 0 { Note(L("video_paused"), color: .warn) } else {
             VideoView(track: engine.videoTrack(baby.id), epoch: baby.videoEpoch, ratio: $ratio)
-                .aspectRatio(ratio, contentMode: .fit).frame(maxWidth: .infinity).background(Color.black).clipShape(RoundedRectangle(cornerRadius: 12))
+                .aspectRatio(ratio, contentMode: .fit).frame(maxWidth: .infinity).background(Color.black)
+                .overlay {
+                    // An old picture must not look like a quiet child.
+                    if baby.pictureAge > 0 {
+                        Label(L("video_frozen", baby.pictureAge), systemImage: "exclamationmark.triangle.fill").font(.subheadline).foregroundColor(.warn).padding(24)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity).background(Color.cardHigh)
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 12))
             if let limit = baby.videoLimit, limit < 500 { Note(L("video_small")) }
         }
     }
@@ -245,6 +267,8 @@ struct MoreControls: View {
     @State private var volume = 40.0
     @State private var minutes = 30
     @State private var picking = false
+    @State private var brightness = 30.0
+    @State private var lightMinutes = 30
 
     private func set(_ change: (inout Want) -> Void) {
         var w = want
@@ -302,11 +326,28 @@ struct MoreControls: View {
                     if baby.sending == -1 { Problem(L("sound_send_failed")) }
                 }
             }
+            if let light = baby.light { nightLight(light > 0) }
         }
         .fileImporter(isPresented: $picking, allowedContentTypes: [.audio]) { result in
             if case .success(let url) = result { engine.sendFile(baby.id, url) }
         }
     }
+
+    @ViewBuilder private func nightLight(_ on: Bool) -> some View {
+        Divider().overlay(Color.line)
+        Text(L("light")).font(.headline)
+        Switch(L("light_on"), L("light_text"), on: Binding(get: { on }, set: { shine($0) }))
+        Text(L("light_brightness") + " \(Int(brightness)) %").font(.footnote)
+        Slider(value: $brightness, in: 5...100, step: 5) { editing in if !editing && on { shine(true) } }.tint(.moon)
+        Picker(L("light"), selection: $lightMinutes) {
+            ForEach([15, 30, 60], id: \.self) { Text(L("sound_minutes", $0)).tag($0) }
+            Text(L("sound_endless")).tag(0)
+        }.pickerStyle(.segmented)
+            .onChange(of: lightMinutes) { _ in if on { shine(true) } }
+        if on && baby.lightHidden { Note(L("light_hidden"), color: .warn) }
+    }
+
+    private func shine(_ on: Bool) { engine.light(baby.id, percent: on ? Int(brightness) : 0, minutes: on ? lightMinutes : 0) }
 
     private func play(_ on: Bool) {
         let isFile = sound.hasPrefix("file:")
