@@ -13,10 +13,11 @@ import (
 
 // fakeCloudflare answers like the documentation of Cloudflare says.
 type fakeCloudflare struct {
-	made    int
-	used    int64
-	fail    bool
-	revoked []string
+	made         int
+	used         int64
+	fail         bool
+	revokeStatus int
+	revoked      []string
 }
 
 func (f *fakeCloudflare) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -36,6 +37,10 @@ func (f *fakeCloudflare) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"turn:turn.cloudflare.com:53?transport=udp","turn:turn.cloudflare.com:3478?transport=tcp","turns:turn.cloudflare.com:443?transport=tcp"],
 			"username":"user%d","credential":"pass"}]}`, f.made)
 	case strings.HasSuffix(r.URL.Path, "/revoke") && auth == "Bearer turn-token":
+		if f.revokeStatus != 0 && f.revokeStatus != http.StatusNoContent {
+			http.Error(w, "revoke", f.revokeStatus)
+			return
+		}
 		f.revoked = append(f.revoked, strings.Split(r.URL.Path, "/")[4])
 		w.WriteHeader(http.StatusNoContent)
 	case r.URL.Path == "/graphql" && auth == "Bearer analytics-token":
@@ -212,5 +217,25 @@ func TestCloudflareConfig(t *testing.T) {
 	}
 	if c := testConfig(t, cloudEnv); c.RelayEnabled() || !strings.Contains(c.CloudflareSummary(), "10 GB") {
 		t.Error("the keys are only for Cloudflare here")
+	}
+}
+
+func TestCloudflareRevoke404IsForgotten(t *testing.T) {
+	f, c := startCloud(t, cloudEnv)
+	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	c.step(t.Context(), now)
+	if c.Server() == nil || len(c.issued) != 1 {
+		t.Fatalf("expected issued credential")
+	}
+	f.used = 10e9
+	f.revokeStatus = http.StatusNotFound
+	c.step(t.Context(), now.Add(6*time.Minute))
+	if len(c.issued) != 0 || c.errors.Load() != 0 {
+		t.Fatalf("404 must forget credential without error: issued=%d errors=%d", len(c.issued), c.errors.Load())
+	}
+	// Next tick must not retry or count errors.
+	c.step(t.Context(), now.Add(7*time.Minute))
+	if len(c.issued) != 0 || c.errors.Load() != 0 {
+		t.Fatalf("unexpected retry after 404: issued=%d errors=%d", len(c.issued), c.errors.Load())
 	}
 }

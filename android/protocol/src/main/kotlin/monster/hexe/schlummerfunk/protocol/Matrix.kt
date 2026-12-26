@@ -17,12 +17,16 @@ object Matrix {
     /** @name:server */
     fun isId(text: String) = text.length <= 255 && Regex("@[^:\\s/]+:[A-Za-z0-9.-]+(:\\d{1,5})?").matches(text)
 
+    fun isHomeserverUrl(text: String): Boolean = isWebLink(text) && try {
+        java.net.URI(text).let { it.rawQuery == null && it.rawFragment == null }
+    } catch (_: java.net.URISyntaxException) { false }
+
     /** The address of the server that [id] belongs to. */
     fun server(id: String): String {
         val name = "https://" + id.substringAfter(':')
         val answer = Http.request("$name/.well-known/matrix/client", follow = true)?.takeIf { it.first == 200 }?.second
         val url = (answer?.let(Http::json)?.get("m.homeserver") as? JsonObject)?.text("base_url")?.trimEnd('/')
-        return url?.takeIf { it.startsWith("https://") } ?: name
+        return url?.takeIf(::isHomeserverUrl) ?: name
     }
 
     /** Logs in as [bot] and invites [to] to a new room. [secret]: password or access token. */

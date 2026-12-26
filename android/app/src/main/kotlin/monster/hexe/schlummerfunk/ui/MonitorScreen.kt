@@ -288,10 +288,11 @@ fun soundText(id: String): String = stringResource(when (SoundKind.of(id)) {
 /** The mark in the level bar shows the same limit. */
 @Composable
 fun Sensitivity(settings: Settings, client: Client) {
+    fun save(change: (Settings) -> Settings) = client.send(Command.Save(change(client.state.value.settings)))
     val sensitivity = stringResource(R.string.sensitivity)
-    Slide({ "$sensitivity: $it" }, settings.sensitivity, 0..100, 5) { client.send(Command.Save(settings.copy(sensitivity = it))) }
-    Toggle(stringResource(R.string.filter), settings.filterOthers, stringResource(R.string.filter_text)) { client.send(Command.Save(settings.copy(filterOthers = it))) }
-    Toggle(stringResource(R.string.quiet_later), settings.quietLater, stringResource(R.string.quiet_later_text)) { client.send(Command.Save(settings.copy(quietLater = it))) }
+    Slide({ "$sensitivity: $it" }, settings.sensitivity, 0..100, 5) { v -> save { it.copy(sensitivity = v) } }
+    Toggle(stringResource(R.string.filter), settings.filterOthers, stringResource(R.string.filter_text)) { v -> save { it.copy(filterOthers = v) } }
+    Toggle(stringResource(R.string.quiet_later), settings.quietLater, stringResource(R.string.quiet_later_text)) { v -> save { it.copy(quietLater = v) } }
 }
 
 @Composable

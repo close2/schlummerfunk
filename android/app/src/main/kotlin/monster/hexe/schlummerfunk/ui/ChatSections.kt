@@ -28,6 +28,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -35,6 +36,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -144,7 +146,25 @@ private fun WhatsAppSetup(state: UiState, client: Client, save: (Reach) -> Unit)
 @Composable
 internal fun Secret(title: String, value: String, save: (String) -> Unit) {
     var typed by remember { mutableStateOf(value) }
-    LaunchedEffect(typed) { delay(600); if (typed.trim() != value) save(typed.trim()) }
+    var lastValue by remember { mutableStateOf(value) }
+    var lastSent by remember { mutableStateOf(value) }
+    if (value != lastValue) {
+        lastValue = value
+        if (value != lastSent) {
+            lastSent = value
+            typed = value
+        }
+    }
+    val currentSave by rememberUpdatedState(save)
+    fun flush() {
+        val trimmed = typed.trim()
+        if (trimmed != lastSent) {
+            lastSent = trimmed
+            currentSave(trimmed)
+        }
+    }
+    LaunchedEffect(typed) { delay(600); flush() }
+    DisposableEffect(Unit) { onDispose { flush() } }
     OutlinedTextField(typed, { typed = it.take(1000) }, Modifier.fillMaxWidth(), label = { Text(title) }, singleLine = true, visualTransformation = PasswordVisualTransformation(),
         keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Password))
 }
@@ -155,11 +175,11 @@ private fun NtfySetup(state: UiState, client: Client, save: (Reach) -> Unit) = B
     val scope = rememberCoroutineScope()
     Small(stringResource(R.string.ntfy_text))
     var made by remember { mutableIntStateOf(0) }
-    key(made) { Field(stringResource(R.string.ntfy_url), reach.ntfyUrl, valid = ::isServiceUrl, error = stringResource(R.string.invalid)) { save(reach.copy(ntfyUrl = it)) } }
+    key(made) { Field(stringResource(R.string.ntfy_url), reach.ntfyUrl, valid = ::isServiceUrl, error = stringResource(R.string.invalid)) { save(client.state.value.settings.reach.copy(ntfyUrl = it)) } }
     if (reach.ntfyUrl.isEmpty()) TextButton({
         scope.launch {
             val url = "https://ntfy.sh/schlummerfunk-" + Telegram.newCode()
-            save(reach.copy(ntfyUrl = url))
+            save(client.state.value.settings.reach.copy(ntfyUrl = url))
             client.state.first { it.settings.reach.ntfyUrl == url }
             made++
         }
@@ -171,9 +191,9 @@ private fun NtfySetup(state: UiState, client: Client, save: (Reach) -> Unit) = B
 private fun SignalSetup(state: UiState, client: Client, save: (Reach) -> Unit) = Block {
     val reach = state.settings.reach
     Small(stringResource(R.string.signal_text))
-    Field(stringResource(R.string.signal_url), reach.signalUrl, valid = ::isServiceUrl, error = stringResource(R.string.invalid)) { save(reach.copy(signalUrl = it)) }
+    Field(stringResource(R.string.signal_url), reach.signalUrl, valid = ::isServiceUrl, error = stringResource(R.string.invalid)) { save(client.state.value.settings.reach.copy(signalUrl = it)) }
     if (reach.signalUrl.isNotEmpty()) {
-        Field(stringResource(R.string.signal_from), reach.signalFrom, valid = { it.isEmpty() || isPhoneNumber(it) }, error = stringResource(R.string.invalid)) { save(reach.copy(signalFrom = it)) }
+        Field(stringResource(R.string.signal_from), reach.signalFrom, valid = { it.isEmpty() || isPhoneNumber(it) }, error = stringResource(R.string.invalid)) { save(client.state.value.settings.reach.copy(signalFrom = it)) }
         if (reach.contacts.any { it.signal }) Test(Channel.SIGNAL, R.string.reach_test, state, client) else Small(stringResource(R.string.signal_people), Warn)
     }
 }
@@ -197,7 +217,7 @@ private fun TelegramSetup(state: UiState, client: Client, save: (Reach) -> Unit)
         Text(stringResource(R.string.telegram_paste))
     }
     Field(stringResource(R.string.telegram_token), token, valid = { it.isEmpty() || Telegram.isToken(it) }, error = stringResource(R.string.invalid)) {
-        save(reach.copy(telegramToken = it, telegramChat = "", telegramName = ""))
+        save(client.state.value.settings.reach.copy(telegramToken = it, telegramChat = "", telegramName = ""))
     }
     if (token.isEmpty()) return@Block
 
@@ -262,7 +282,7 @@ private fun MatrixSetup(state: UiState, client: Client, save: (Reach) -> Unit) =
         }
         Test(Channel.MATRIX, R.string.reach_test, state, client)
         TextButton({
-            save(reach.copy(matrixUrl = "", matrixToken = "", matrixRoom = "", matrixTo = "", matrixLogin = false))
+            save(client.state.value.settings.reach.copy(matrixUrl = "", matrixToken = "", matrixRoom = "", matrixTo = "", matrixLogin = false))
             if (reach.matrixLogin) kotlin.concurrent.thread { Matrix.logout(reach.matrixUrl, reach.matrixToken) }
         }) { Text(stringResource(R.string.disconnect)) }
         return@Block

@@ -137,10 +137,14 @@ func (c *Cloudflare) budget(ctx context.Context, now time.Time) bool {
 	return !c.over && now.Sub(c.known) < cloudUnknown // it is zero at the start
 }
 
+type statusError int
+
+func (e statusError) Error() string { return fmt.Sprintf("status %d", int(e)) }
+
 func (c *Cloudflare) revokeAll(ctx context.Context) {
 	for user := range c.issued {
 		err := c.call(ctx, http.MethodPost, c.cfg.turnURL+"/"+url.PathEscape(c.cfg.KeyID)+"/credentials/"+url.PathEscape(user)+"/revoke", c.cfg.Token, nil, nil)
-		if err != nil {
+		if err != nil && !errors.Is(err, statusError(http.StatusNotFound)) {
 			c.failed("revoke", err)
 			return // again in a minute
 		}
@@ -250,7 +254,7 @@ func (c *Cloudflare) call(ctx context.Context, method, address, token string, bo
 	}
 	defer res.Body.Close()
 	if res.StatusCode/100 != 2 {
-		return fmt.Errorf("status %d", res.StatusCode)
+		return statusError(res.StatusCode)
 	}
 	if answer == nil {
 		return nil

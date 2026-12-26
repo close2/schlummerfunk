@@ -151,6 +151,9 @@ func (h *Hub) iceMessage(c *client) message {
 	m.Servers, m.TTL = h.ice(user)
 	if extra != nil {
 		m.Servers = append(m.Servers, *extra)
+		if m.TTL == 0 {
+			m.TTL = int(cloudLifetime.Seconds())
+		}
 	}
 	return m
 }
@@ -276,8 +279,18 @@ func (h *Hub) relayAllowed(key string, ip netip.Prefix) (ok bool, code string) {
 	defer h.mu.Unlock()
 	lim := h.guesses[ip]
 	if lim == nil {
-		if len(h.guesses) > 10000 {
-			clear(h.guesses)
+		if len(h.guesses) >= 10000 {
+			for k, l := range h.guesses {
+				if l.Tokens() >= 9.9 {
+					delete(h.guesses, k)
+				}
+			}
+			if len(h.guesses) >= 10000 {
+				for k := range h.guesses {
+					delete(h.guesses, k)
+					break
+				}
+			}
 		}
 		lim = rate.NewLimiter(rate.Every(30*time.Second), 10)
 		h.guesses[ip] = lim

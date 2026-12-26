@@ -25,6 +25,32 @@ class ChatsTest {
     @Test fun matrixIds() {
         for (good in listOf("@ann:matrix.org", "@a.b=c:example.org:8448")) assertTrue(good, Matrix.isId(good))
         for (bad in listOf("ann", "@ann", "ann@matrix.org", "@ann:evil.org/path", "@a b:matrix.org", "#room:matrix.org")) assertFalse(bad, Matrix.isId(bad))
+        for (good in listOf("https://matrix.example.org", "https://matrix.example.org:8448/subpath")) assertTrue(good, Matrix.isHomeserverUrl(good))
+        for (bad in listOf("http://matrix.example.org", "https://user:pw@matrix.example.org", "https://matrix.example.org?x=1", "https://matrix.example.org#frag")) assertFalse(bad, Matrix.isHomeserverUrl(bad))
+    }
+
+    @Test fun httpRejectsOversizedBody() {
+        val server = java.net.ServerSocket(0)
+        val worker = kotlin.concurrent.thread(isDaemon = true) {
+            server.accept().use { s ->
+                val input = s.getInputStream()
+                val buf = ByteArray(1024)
+                input.read(buf)
+                val out = s.getOutputStream()
+                val chunk = ByteArray(16 * 1024) { 'a'.code.toByte() }
+                out.write("HTTP/1.1 200 OK\r\nContent-Length: ${600 * 1024}\r\nConnection: close\r\n\r\n".toByteArray())
+                try {
+                    repeat(38) { out.write(chunk) }
+                    out.flush()
+                } catch (_: java.io.IOException) { }
+            }
+        }
+        try {
+            assertNull(Http.request("http://127.0.0.1:${server.localPort}/big"))
+        } finally {
+            server.close()
+            worker.join(2000)
+        }
     }
 
     /** With a real server: MATRIX_URL, and the accounts "bot" and "ann" with the password "test-password". */

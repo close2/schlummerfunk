@@ -30,12 +30,26 @@ async function store(mode, action) {
   });
 }
 
+function parseObject(text) {
+  try {
+    const v = JSON.parse(text);
+    return v && typeof v === 'object' && !Array.isArray(v) ? v : null;
+  } catch { return null; }
+}
+
+const relayKey = () => { try { return localStorage.getItem('relayKey') || ''; } catch { return ''; } };
+const setRelayKey = value => { try { if (value) localStorage.setItem('relayKey', value); else localStorage.removeItem('relayKey'); } catch {} };
+const iceFrame = () => relayKey() ? { t: 'ice', relayKey: relayKey() } : { t: 'ice' };
+let relayKeyRejected = false;
+
 /** One connection to the server for one topic. Comes back by itself. */
 class Line {
   constructor(keys, on) {
     this.keys = keys;
     this.on = on;
     this.pause = 1000;
+    this.iceAt = 0;
+    this.hasRelay = null;
     this.connect();
   }
 
@@ -43,20 +57,34 @@ class Line {
     const ws = this.ws = new WebSocket(socketUrl);
     this.heard = Date.now();
     ws.onmessage = async e => {
+      const m = parseObject(e.data);
+      if (!m) return;
       this.heard = Date.now();
-      const m = JSON.parse(e.data);
       if (m.t === 'welcome') {
         this.pause = 1000;
+        this.iceAt = Date.now();
+        this.hasRelay = null;
         this.send({ t: 'join', topic: this.keys.topic, role: 'parent' });
-        this.send({ t: 'ice' });
+        this.send(iceFrame());
       } else if (m.t === 'msg') {
         const signal = await open(this.keys, m.data);
         if (signal) this.on(signal, null);
       } else if (m.t === 'error' && m.code === 'replaced') {
         this.close();
         this.on(null, m);
+      } else if (m.t === 'error' && m.code === 'bad-relay-key') {
+        relayKeyRejected = true;
+        this.on(null, m);
       } else {
-        if (m.t === 'relay') this.send({ t: 'ice' });
+        if (m.t === 'ice') {
+          this.hasRelay = m.relay === true;
+          this.iceAt = Date.now();
+          if (this.hasRelay) relayKeyRejected = false;
+        }
+        if (m.t === 'relay') {
+          this.iceAt = Date.now();
+          this.send(iceFrame());
+        }
         this.on(null, m);
       }
     };
@@ -68,7 +96,13 @@ class Line {
       this.pause = Math.min(this.pause * 2, 15000);
     };
     this.ping = setInterval(() => {
-      if (Date.now() - this.heard > 40000) ws.close(); else this.send({ t: 'ping' });
+      if (Date.now() - this.heard > 40000) return ws.close();
+      this.send({ t: 'ping' });
+      const refresh = relayKey() && this.hasRelay === false && !relayKeyRejected ? 10 * 60_000 : 6 * 3600_000;
+      if (this.iceAt && Date.now() - this.iceAt >= refresh) {
+        this.iceAt = Date.now();
+        this.send(iceFrame());
+      }
     }, 15000);
   }
 
@@ -78,6 +112,7 @@ class Line {
   close() {
     this.closed = true;
     clearTimeout(this.timer);
+    clearInterval(this.ping);
     this.ws.close();
   }
 }
@@ -186,12 +221,14 @@ class Watch {
 
   close() {
     clearInterval(this.timer);
+    clearTimeout(this.iceTimer);
     this.pc?.close();
     this.line.close();
   }
 
   /** A new session is simpler than a repair, and here nobody minds the second. */
   restart() {
+    clearTimeout(this.iceTimer);
     this.pc?.close();
     this.pc = null;
     this.sid = hex(random(8));
@@ -220,8 +257,26 @@ class Watch {
       this.online = m.online;
       if (m.online && !this.peer) this.hello();
     }
-    if (m.t === 'ice') this.servers = (m.servers || []).map(s => ({ ...s }));
+    if (m.t === 'ice') {
+      const next = (m.servers || []).map(s => ({ ...s }));
+      const changed = JSON.stringify(next) !== JSON.stringify(this.servers);
+      this.servers = next;
+      if (changed && this.pc) {
+        try { this.pc.setConfiguration({ iceServers: this.servers, bundlePolicy: 'max-bundle' }); } catch {}
+        if (!this.connected) {
+          clearTimeout(this.iceTimer);
+          const pc = this.pc;
+          this.iceTimer = setTimeout(() => {
+            if (this.pc === pc && !this.connected) {
+              this.restart();
+              if (this.online) this.hello();
+            }
+          }, 2000);
+        }
+      }
+    }
     if (m.t === 'error' && m.code === 'replaced') this.replaced = true; // the same page in another window
+    if (m.t === 'error' && m.code === 'bad-relay-key') this.write(Date.now());
   }
 
   async onSignal(s) {
@@ -238,7 +293,7 @@ class Watch {
   }
 
   async onOffer(s) {
-    if (!s.sdp) { this.outdated = true; return; }
+    if (!s.sdp || s.v < 1 || s.min > 1) { this.outdated = true; return; }
     this.outdated = this.stopped = false;
     if (s.re === this.offer && this.answer) return this.send('answer', { sdp: this.answer, re: s.re });
     if (!(s.re > this.offer)) return;
@@ -277,15 +332,16 @@ class Watch {
     pc.createDataChannel('file', { negotiated: true, id: 2 });
     live.onclose = () => { if (this.pc === pc) this.restart(); }; // the baby phone has started its audio again
     live.onmessage = e => {
-      const m = JSON.parse(e.data);
+      const m = parseObject(e.data);
+      if (!m) return;
       this.heardAt = Date.now();
       if (m.k === 'hb') this.state = m;
       if (m.k === 'lvl' && typeof m.db === 'number') this.level = m.db;
     };
     ctl.onopen = () => ctl.send(JSON.stringify({ k: 'want', want: { video: true } }));
     ctl.onmessage = e => {
-      const m = JSON.parse(e.data);
-      if (m.k !== 'caps') return;
+      const m = parseObject(e.data);
+      if (!m || m.k !== 'caps') return;
       this.allowed = m.videoAllowed === true;
       if (m.name && m.name !== this.pair.name) {
         this.pair.name = String(m.name).slice(0, 40);
@@ -320,6 +376,7 @@ class Watch {
     const [text, bad] = this.replaced ? [t('This baby phone is open in another window.', 'Dieses Babyhandy ist in einem anderen Fenster geöffnet.')]
       : this.outdated ? [t('The app on the baby phone needs an update.', 'Die App auf dem Babyhandy braucht ein Update.'), true]
       : this.stopped && !this.connected ? [t('The baby phone has been stopped.', 'Das Babyhandy wurde angehalten.')]
+      : relayKeyRejected && silent > 5000 ? [t('The server does not accept the relay key.', 'Der Server akzeptiert den Relay-Schlüssel nicht.'), true]
       : silent > 5000 ? [t('No connection to the baby phone', 'Keine Verbindung zum Babyhandy'), true]
       : s.mic && s.mic !== 'ok' ? [t('The baby phone hears nothing: its microphone does not work.', 'Das Babyhandy hört nichts: Sein Mikrofon funktioniert nicht.'), true]
       : this.allowed === false ? [t('The baby phone allows no picture. The sound works.', 'Das Babyhandy erlaubt kein Bild. Der Ton geht.')]
@@ -347,7 +404,23 @@ async function show() {
     await pair();
     add.textContent = t('Back', 'Zurück');
   } });
-  document.getElementById('actions').replaceChildren(...(pairs.length ? [add] : []));
+  const keyButton = element('button', {
+    textContent: t('Relay key', 'Relay-Schlüssel') + (relayKey() ? ' ✓' : ''),
+    onclick: () => {
+      const next = prompt(t('Relay key from the owner of the server (leave empty for none):',
+        'Relay-Schlüssel vom Betreiber des Servers (leer lassen für keinen):'), relayKey());
+      if (next === null) return;
+      const clean = next.trim();
+      if (clean && clean.length < 16) {
+        alert(t('The relay key needs at least 16 characters.', 'Der Relay-Schlüssel braucht mindestens 16 Zeichen.'));
+        return;
+      }
+      setRelayKey(clean);
+      relayKeyRejected = false;
+      if (pairing) pair(); else show();
+    },
+  });
+  document.getElementById('actions').replaceChildren(keyButton, ...(pairs.length ? [add] : []));
   document.getElementById('hint').textContent = t('This page is only for watching. It never rings, and it does not notice if this device goes to sleep. The alarm is on the parent phone.',
     'Diese Seite ist nur zum Zusehen. Sie klingelt nie und merkt nicht, wenn dieses Gerät einschläft. Den Alarm gibt es auf dem Elternhandy.');
   if (!pairs.length) return pair();

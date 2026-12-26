@@ -1,8 +1,10 @@
 package monster.hexe.schlummerfunk.protocol
 
 import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -49,14 +51,14 @@ internal class LineSocket(private val socket: Socket) {
 
     /** Null at the end of the connection, or if the line is not complete at [deadline] (nanoTime). */
     fun read(deadline: Long? = null): Frame? {
-        val line = StringBuilder()
+        val line = ByteArrayOutputStream()
         while (true) {
             val c = input.read()
-            if (c < 0 || line.length > MAX_LINE || (deadline != null && System.nanoTime() - deadline > 0)) return null
+            if (c < 0 || line.size() > MAX_LINE || (deadline != null && System.nanoTime() - deadline > 0)) return null
             if (c == '\n'.code) break
-            line.append(c.toChar())
+            line.write(c)
         }
-        return Frame.decode(line.toString()) ?: Frame()
+        return Frame.decode(line.toString("UTF-8")) ?: Frame()
     }
 
     fun close() {
@@ -76,17 +78,26 @@ class LanServer(
     /** Shorter in tests. */
     private val firstMessageMs: Int = 5_000,
 ) {
+    private class Entry(val address: InetAddress?, @Volatile var topic: String = "", @Volatile var proven: Boolean = false, val since: Long = System.nanoTime())
+
     private val server = open(preferredPort)
-    private val connections = ConcurrentHashMap<LineSocket, String>()
+    private val connections = ConcurrentHashMap<LineSocket, Entry>()
     val port: Int get() = server.localPort
 
     init {
         thread(isDaemon = true, name = "lan-accept") {
             while (!server.isClosed) {
                 val socket = try { server.accept() } catch (_: IOException) { break }
+                val sameIp = connections.entries.filter { !it.value.proven && it.value.address == socket.inetAddress }
+                if (sameIp.size >= MAX_UNPROVEN_PER_IP) sameIp.minByOrNull { it.value.since }?.key?.close()
                 if (connections.size >= MAX_CONNECTIONS) {
-                    socket.close()
-                    continue
+                    val oldest = connections.entries.filter { !it.value.proven }.minByOrNull { it.value.since }?.key
+                    if (oldest == null) {
+                        socket.close()
+                        continue
+                    }
+                    connections.remove(oldest)
+                    oldest.close()
                 }
                 thread(isDaemon = true, name = "lan-read") { serve(socket) }
             }
@@ -112,7 +123,8 @@ class LanServer(
         var line: LineSocket? = null
         try {
             line = LineSocket(socket)
-            connections[line] = ""
+            val entry = Entry(socket.inetAddress)
+            connections[line] = entry
             val deadline = System.nanoTime() + firstMessageMs * 1_000_000L
             var proven = false
             var topic = ""
@@ -126,13 +138,14 @@ class LanServer(
                 when (frame.t) {
                     "join" -> {
                         topic = frame.topic?.takeIf(knowsTopic) ?: return
-                        connections[line] = topic
+                        entry.topic = topic
                         onJoined(topic)
                     }
                     "msg" -> {
                         if (topic.isEmpty() || !accept(topic, frame.data ?: return)) return
                         if (!proven) {
                             proven = true
+                            entry.proven = true
                             line.timeout = READ_TIMEOUT
                         }
                     }
@@ -145,10 +158,10 @@ class LanServer(
     }
 
     fun send(topic: String, data: String) {
-        connections.forEach { (line, t) -> if (t == topic) line.send(Frame("msg", topic = topic, data = data)) }
+        connections.forEach { (line, e) -> if (e.topic == topic) line.send(Frame("msg", topic = topic, data = data)) }
     }
 
-    fun disconnect(topic: String) = connections.forEach { (line, t) -> if (t == topic) line.close() }
+    fun disconnect(topic: String) = connections.forEach { (line, e) -> if (e.topic == topic) line.close() }
 
     fun close() {
         try { server.close() } catch (_: IOException) { }
@@ -157,6 +170,7 @@ class LanServer(
 
     private companion object {
         const val MAX_CONNECTIONS = 24
+        const val MAX_UNPROVEN_PER_IP = 4
     }
 }
 

@@ -181,6 +181,7 @@ class MonitorService : Service(), Signaling.Listener {
         }
         return try {
             startForeground(ID_STATUS, statusNotification(role, getString(R.string.status_starting)), types)
+            lastStatus = ""
             cameraReady = role == Role.BABY && camera && visible
             true
         } catch (e: RuntimeException) { // SecurityException or ForegroundServiceStartNotAllowedException
@@ -353,6 +354,7 @@ class MonitorService : Service(), Signaling.Listener {
                 store.update { it.copy(settings = s.copy(warnSeconds = s.warnSeconds.coerceIn(5, 60),
                     alarmVolume = s.alarmVolume.coerceIn(10, 100), alarmSeconds = s.alarmSeconds.coerceIn(maxOf(15, s.warnSeconds), 300))) }
                 if (newKey) useRelayKey()
+                upgradeCameraIfReady()
                 monitor?.onSettings(store.data.settings)
             }
             Command.CreateInvite -> pair(Role.BABY) { s ->
@@ -401,7 +403,13 @@ class MonitorService : Service(), Signaling.Listener {
                 quietly = store.data.role == Role.BABY) { dirty = true }
             is Command.Pause -> parent?.pause(command.id, command.on)
             is Command.Light -> parent?.light(command.id, command.percent, command.minutes)
-            is Command.Visible -> visible = command.on
+            is Command.Visible -> {
+                visible = command.on
+                if (command.on) {
+                    upgradeCameraIfReady()
+                    if (cameraReady) monitor?.onSettings(store.data.settings)
+                }
+            }
             Command.TestHome -> home.test()
             is Command.TestAlarm -> parent?.testAlarm(command.on) ?: testAlarm(command.on)
         }
@@ -483,9 +491,17 @@ class MonitorService : Service(), Signaling.Listener {
         store.update { it.copy(otherServers = it.otherServers + (url to others)) }
     }
 
-    override fun onServerError(url: String, code: String) {
+    private fun upgradeCameraIfReady() {
+        if (monitor is BabyMonitor && !cameraReady && visible && store.data.settings.allowVideo &&
+            checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            if (foreground(Role.BABY, true)) updateStatus()
+        }
+    }
+
+    override fun onServerError(url: String, code: String, id: String?) {
         Diag.log("server says: $code")
         if (code == "bad-relay-key") relayKeyRejected = true
+        if (code == "replaced" && id == Pairing.ID) pairing?.onReplaced()
         dirty = true
     }
 

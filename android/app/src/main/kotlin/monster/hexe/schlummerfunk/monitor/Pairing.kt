@@ -140,6 +140,11 @@ class Pairing private constructor(
         }
     }
 
+    /** Another device has taken the baby phone's place on the server: someone with the code is trying to get in between. */
+    fun onReplaced() {
+        if (role == Role.BABY && !viewer && !finished) finish(PairingPhase.INVALID)
+    }
+
     fun close() = signaling.remove(ID)
 
     companion object {
