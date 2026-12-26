@@ -75,15 +75,13 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URL
 import kotlin.math.roundToInt
 import kotlin.random.Random
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import monster.hexe.schlummerfunk.BuildConfig
@@ -94,6 +92,7 @@ import monster.hexe.schlummerfunk.common.UiState
 import monster.hexe.schlummerfunk.monitor.MonitorService
 import monster.hexe.schlummerfunk.monitor.readPower
 import monster.hexe.schlummerfunk.protocol.AlarmReason
+import monster.hexe.schlummerfunk.protocol.Http
 import monster.hexe.schlummerfunk.protocol.LinkHealth
 import monster.hexe.schlummerfunk.protocol.Role
 
@@ -132,14 +131,16 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        visible = true
         client.send(Command.Visible(true))
     }
 
     override fun onStop() {
         super.onStop()
+        visible = false
         client.send(Command.Visible(false))
         // Nobody is watching any more: spare camera, battery and data.
-        if (!isChangingConfigurations) client.state.value.pairs.filter { it.want.video }
+        if (!isChangingConfigurations && !AlarmActivity.visible) client.state.value.pairs.filter { it.want.video }
             .forEach { client.send(Command.SetWant(it.id, it.want.copy(video = false))) }
     }
 
@@ -238,7 +239,7 @@ class MainActivity : ComponentActivity() {
                     Screen.HOME -> if (state.role == null) Welcome() else Home(state, { screen = it }) { dark = true }
                     Screen.PAIR -> PairScreen(state, client) { client.send(Command.EndPairing); screen = Screen.HOME }
                     Screen.WATCH -> WatchScreen(state, client) { client.send(Command.EndPairing); screen = Screen.HOME }
-                    Screen.SETTINGS -> SettingsScreen(state, client) { screen = Screen.REACH }
+                    Screen.SETTINGS -> SettingsScreen(state, client, ::requestPermission) { screen = Screen.REACH }
                     Screen.REACH -> ReachScreen(state, client, ::requestPermission)
                     Screen.CHECK -> CheckScreen(state, client, ::requestPermission)
                     Screen.LOG -> LogScreen(client)
@@ -437,6 +438,8 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
+        @Volatile var visible = false
+
         /** Another name of this activity that only this app can use. */
         const val RESUME = "monster.hexe.schlummerfunk.ui.ResumeActivity"
         private const val DARK = 0.01f
@@ -447,20 +450,15 @@ class MainActivity : ComponentActivity() {
         private const val RELEASES = "https://github.com/close2/schlummerfunk/releases/latest"
 
         private fun newerVersion(): String? = try {
-            val c = URL("https://api.github.com/repos/close2/schlummerfunk/releases/latest").openConnection() as HttpURLConnection
-            c.connectTimeout = 5000
-            c.readTimeout = 5000
-            val tag = if (c.responseCode != 200) null else c.inputStream.use { Json.parseToJsonElement(it.readBytes().decodeToString()) }
-                .jsonObject["tag_name"]?.jsonPrimitive?.content?.removePrefix("v")
+            val body = Http.request("https://api.github.com/repos/close2/schlummerfunk/releases/latest")?.takeIf { it.first == 200 }?.second
+            val tag = body?.let { Json.parseToJsonElement(it).jsonObject["tag_name"]?.jsonPrimitive?.contentOrNull?.removePrefix("v") }
             fun parts(v: String) = v.split('.').map { it.toIntOrNull() ?: 0 }
             tag?.takeIf { t ->
                 val a = parts(t)
                 val b = parts(BuildConfig.VERSION_NAME)
                 (0 until maxOf(a.size, b.size)).map { a.getOrElse(it) { 0 }.compareTo(b.getOrElse(it) { 0 }) }.firstOrNull { it != 0 } == 1
             }
-        } catch (_: IOException) {
-            null
-        } catch (_: IllegalArgumentException) {
+        } catch (_: RuntimeException) {
             null
         }
     }

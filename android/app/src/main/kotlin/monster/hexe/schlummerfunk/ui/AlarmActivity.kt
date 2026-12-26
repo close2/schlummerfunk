@@ -62,8 +62,24 @@ class AlarmActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        visible = true
+    }
+
+    override fun onStop() {
+        super.onStop()
+        visible = false
+        if (!isChangingConfigurations && !MainActivity.visible) client.state.value.pairs.filter { it.want.video }
+            .forEach { client.send(Command.SetWant(it.id, it.want.copy(video = false))) }
+    }
+
     override fun onDestroy() {
         client.unbind()
         super.onDestroy()
+    }
+
+    companion object {
+        @Volatile var visible = false
     }
 }

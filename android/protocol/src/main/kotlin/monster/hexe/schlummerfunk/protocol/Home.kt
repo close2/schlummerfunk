@@ -112,14 +112,14 @@ object Webhook {
             val path = (uri.rawPath.orEmpty().ifEmpty { "/" }) + (uri.rawQuery?.let { "?$it" } ?: "")
             s.getOutputStream().write(("POST $path HTTP/1.1\r\nHost: ${uri.host}:$port\r\nContent-Type: application/json\r\nContent-Length: ${body.size}\r\n" +
                 "Connection: close\r\n\r\n").toByteArray() + body)
-            val line = StringBuilder()
+            val line = java.io.ByteArrayOutputStream()
             val input = s.getInputStream()
-            while (line.length < 200) {
+            while (line.size() < 200) {
                 val c = input.read()
                 if (c < 0 || c == '\n'.code) break
-                line.append(c.toChar())
+                line.write(c)
             }
-            return Regex("""HTTP/1\.[01] (\d{3})\b.*""").matchEntire(line.trim())?.groupValues?.get(1)?.toInt()
+            return Regex("""HTTP/1\.[01] (\d{3})\b.*""").matchEntire(line.toString("UTF-8").trim())?.groupValues?.get(1)?.toInt()
         }
     }
 }

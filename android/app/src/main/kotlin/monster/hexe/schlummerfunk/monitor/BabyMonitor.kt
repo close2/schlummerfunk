@@ -172,6 +172,7 @@ class BabyMonitor(
     }
 
     private fun build() {
+        mic.reset()
         val r = Rtc(context, Role.BABY, onPlayed = { pcm, rate, channels -> played.onSamples(pcm, rate, channels) }) { pcm, rate, channels ->
             mic.onSamples(pcm, rate, channels)
             recognizer.window.onSamples(pcm, rate, channels)
@@ -304,8 +305,9 @@ class BabyMonitor(
             checkQuiet()
             beat++
             val status = mic.status()
+            val listening = (sessions.values.any { it.session.connected } || ownMicrophone != null) && !notifier.calling
             // After a failure it must have delivered something before it counts as repaired.
-            val ok = if (sessions.values.none { it.session.connected } && ownMicrophone == null || notifier.calling) micWasOk else status == MicMeter.Status.OK && (micWasOk || mic.proven)
+            val ok = if (!listening) micWasOk else status == MicMeter.Status.OK && (micWasOk || mic.proven)
             if (ok != micWasOk) {
                 micWasOk = ok
                 if (!ok) log.add(LogKind.MIC_FAILED, detail = status.name)
@@ -323,7 +325,7 @@ class BabyMonitor(
             }
             // The recorder died, or Android has muted it, for example because another app or a call took the microphone.
             // Muting usually ends by itself, but not after a crash of Android's audio service.
-            if (!ok && status != MicMeter.Status.OK && (lastRebuild == 0L || now - lastRebuild > if (status == MicMeter.Status.DEAD) 60_000 else 300_000)) {
+            if (listening && !ok && status != MicMeter.Status.OK && (lastRebuild == 0L || now - lastRebuild > if (status == MicMeter.Status.DEAD) 60_000 else 300_000)) {
                 Diag.log("microphone is $status, starting audio again")
                 lastRebuild = now
                 ownMicrophone?.stop() // the next tick starts it again

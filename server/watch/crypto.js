@@ -2,7 +2,11 @@
 const text = new TextEncoder();
 const subtle = globalThis.crypto.subtle;
 
-export const base64 = bytes => btoa(String.fromCharCode(...new Uint8Array(bytes)));
+export const base64 = bytes => {
+  let s = '';
+  for (const b of new Uint8Array(bytes)) s += String.fromCharCode(b);
+  return btoa(s);
+};
 export const base64url = bytes => base64(bytes).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
 export const fromBase64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
 export const hex = bytes => [...new Uint8Array(bytes)].map(b => b.toString(16).padStart(2, '0')).join('');
@@ -36,7 +40,7 @@ export async function open(keys, data) {
     const all = fromBase64(data);
     const plain = await subtle.decrypt({ name: 'AES-GCM', iv: all.subarray(0, 12), additionalData: text.encode(keys.topic) }, keys.fromBaby, all.subarray(12));
     const signal = JSON.parse(new TextDecoder().decode(plain));
-    return typeof signal === 'object' ? signal : null;
+    return signal && typeof signal === 'object' && !Array.isArray(signal) ? signal : null;
   } catch { return null; }
 }
 

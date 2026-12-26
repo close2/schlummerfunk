@@ -11,11 +11,13 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,50 +50,73 @@ import monster.hexe.schlummerfunk.protocol.isServerUrl
 @Composable
 fun Field(title: String, value: String, text: String? = null, valid: (String) -> Boolean = { true }, error: String = "", save: (String) -> Unit) {
     var typed by remember { mutableStateOf(value) }
-    LaunchedEffect(typed) { delay(600); if (typed != value && valid(typed.trim())) save(typed.trim()) }
+    var lastValue by remember { mutableStateOf(value) }
+    var lastSent by remember { mutableStateOf(value) }
+    if (value != lastValue) {
+        lastValue = value
+        if (value != lastSent) {
+            lastSent = value
+            typed = value
+        }
+    }
+    val currentSave by rememberUpdatedState(save)
+    val currentValid by rememberUpdatedState(valid)
+    fun flush() {
+        val trimmed = typed.trim()
+        if (trimmed != lastSent && currentValid(trimmed)) {
+            lastSent = trimmed
+            currentSave(trimmed)
+        }
+    }
+    LaunchedEffect(typed) { delay(600); flush() }
+    DisposableEffect(Unit) { onDispose { flush() } }
     OutlinedTextField(typed, { typed = it.take(300) }, Modifier.fillMaxWidth(), label = { Text(title) }, singleLine = true, isError = !valid(typed.trim()),
         supportingText = { Text(if (valid(typed.trim())) text.orEmpty() else error) })
 }
 
 @Composable
-fun SettingsScreen(state: UiState, client: Client, reach: () -> Unit) {
+fun SettingsScreen(state: UiState, client: Client, requestPermission: (String) -> Unit = {}, reach: () -> Unit) {
     val s = state.settings
-    fun save(new: Settings) = client.send(Command.Save(new))
+    fun save(change: (Settings) -> Settings) = client.send(Command.Save(change(client.state.value.settings)))
     val context = LocalContext.current
     if (state.role == Role.PARENT) {
         Section(stringResource(R.string.playback)) {
             Choice(listOf(Playback.CONTINUOUS to stringResource(R.string.playback_continuous), Playback.NOISE to stringResource(R.string.playback_noise),
-                Playback.ALERTS to stringResource(R.string.playback_alerts)), s.playback) { save(s.copy(playback = it)) }
+                Playback.ALERTS to stringResource(R.string.playback_alerts)), s.playback) { v -> save { it.copy(playback = v) } }
             Sensitivity(s, client)
-            Slide({ stringResource(R.string.gain, it) }, s.gainPercent, 50..800, 50) { save(s.copy(gainPercent = it)) }
-            Toggle(stringResource(R.string.noise_alert), s.noiseAlert || s.playback == Playback.ALERTS, enabled = s.playback != Playback.ALERTS) { save(s.copy(noiseAlert = it)) }
+            Slide({ stringResource(R.string.gain, it) }, s.gainPercent, 50..800, 50) { v -> save { it.copy(gainPercent = v) } }
+            Toggle(stringResource(R.string.noise_alert), s.noiseAlert || s.playback == Playback.ALERTS, enabled = s.playback != Playback.ALERTS) { v -> save { it.copy(noiseAlert = v) } }
         }
         Section(stringResource(R.string.set_alarms)) {
             AlarmTimes(s, client)
-            Slide({ stringResource(R.string.alarm_volume, it) }, s.alarmVolume, 10..100, 10) { save(s.copy(alarmVolume = it)) }
+            Slide({ stringResource(R.string.alarm_volume, it) }, s.alarmVolume, 10..100, 10) { v -> save { it.copy(alarmVolume = v) } }
             TextButton({ client.send(Command.TestAlarm(true)) }) { Text(stringResource(R.string.test_alarm)) }
-            Toggle(stringResource(R.string.watchdog), s.watchdog) { save(s.copy(watchdog = it)) }
-            Toggle(stringResource(R.string.force_speaker), s.forceSpeaker, stringResource(R.string.force_speaker_text)) { save(s.copy(forceSpeaker = it)) }
+            Toggle(stringResource(R.string.watchdog), s.watchdog) { v -> save { it.copy(watchdog = v) } }
+            Toggle(stringResource(R.string.force_speaker), s.forceSpeaker, stringResource(R.string.force_speaker_text)) { v -> save { it.copy(forceSpeaker = v) } }
         }
     }
     Section {
-        Toggle(stringResource(R.string.night_screen), s.nightScreen, stringResource(R.string.night_screen_text)) { save(s.copy(nightScreen = it)) }
-        if (state.role == Role.PARENT && s.nightScreen) Toggle(stringResource(R.string.brighten), s.brighten, stringResource(R.string.brighten_text)) { save(s.copy(brighten = it)) }
+        Toggle(stringResource(R.string.night_screen), s.nightScreen, stringResource(R.string.night_screen_text)) { v -> save { it.copy(nightScreen = v) } }
+        if (state.role == Role.PARENT && s.nightScreen) Toggle(stringResource(R.string.brighten), s.brighten, stringResource(R.string.brighten_text)) { v -> save { it.copy(brighten = v) } }
         if (state.role == Role.BABY) {
-            Toggle(stringResource(R.string.quiet_phone), s.quietPhone, stringResource(R.string.quiet_phone_text)) {
-                save(s.copy(quietPhone = it))
-                if (it && !context.getSystemService(android.app.NotificationManager::class.java).isNotificationPolicyAccessGranted)
+            Toggle(stringResource(R.string.quiet_phone), s.quietPhone, stringResource(R.string.quiet_phone_text)) { v ->
+                save { it.copy(quietPhone = v) }
+                if (v && !context.getSystemService(android.app.NotificationManager::class.java).isNotificationPolicyAccessGranted)
                     open(context, Intent(android.provider.Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
             }
             val profile = remember(state) { Quiet.page(context) }
             if (s.quietPhone && profile != null) TextButton({ open(context, profile) }) { Text(stringResource(R.string.zen_edit)) }
-            Toggle(stringResource(R.string.allow_video), s.allowVideo) { save(s.copy(allowVideo = it)) }
+            Toggle(stringResource(R.string.allow_video), s.allowVideo) { v ->
+                save { it.copy(allowVideo = v) }
+                if (v && context.checkSelfPermission(android.Manifest.permission.CAMERA) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+                    requestPermission(android.Manifest.permission.CAMERA)
+            }
             val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
                 if (uri != null) {
                     context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     val name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
                         ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "?"
-                    save(s.copy(soundFile = uri.toString(), soundFileName = name))
+                    save { it.copy(soundFile = uri.toString(), soundFileName = name) }
                 }
             }
             Text(stringResource(R.string.sound_file_set, s.soundFileName.ifEmpty { stringResource(R.string.sound_file_none) }))
@@ -102,8 +127,8 @@ fun SettingsScreen(state: UiState, client: Client, reach: () -> Unit) {
                 open(context, Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, android.net.Uri.parse("package:" + context.packageName)))
             }
         }
-        Toggle(stringResource(R.string.check_updates), s.checkUpdates) { save(s.copy(checkUpdates = it)) }
-        Field(stringResource(R.string.device_name), s.deviceName, valid = { it.isNotEmpty() }) { save(s.copy(deviceName = it.take(40))) }
+        Toggle(stringResource(R.string.check_updates), s.checkUpdates) { v -> save { it.copy(checkUpdates = v) } }
+        Field(stringResource(R.string.device_name), s.deviceName, valid = { it.isNotEmpty() }) { v -> save { it.copy(deviceName = v.take(40)) } }
     }
     Section(stringResource(R.string.reach)) {
         Small(stringResource(if (state.role == Role.BABY) R.string.reach_baby else R.string.reach_parent))
@@ -111,13 +136,13 @@ fun SettingsScreen(state: UiState, client: Client, reach: () -> Unit) {
     }
     SmartHomeSection(state, client)
     Section(stringResource(R.string.network)) {
-        Toggle(stringResource(R.string.force_wifi), s.forceWifi, stringResource(R.string.force_wifi_text)) { save(s.copy(forceWifi = it)) }
+        Toggle(stringResource(R.string.force_wifi), s.forceWifi, stringResource(R.string.force_wifi_text)) { v -> save { it.copy(forceWifi = v) } }
         if (state.role == Role.BABY) {
-            Toggle(stringResource(R.string.open_ports), s.openPorts, stringResource(R.string.open_ports_text)) { save(s.copy(openPorts = it)) }
-            Field(stringResource(R.string.server), s.server, stringResource(R.string.server_text), ::isServerUrl, stringResource(R.string.server_invalid)) { save(s.copy(server = it)) }
+            Toggle(stringResource(R.string.open_ports), s.openPorts, stringResource(R.string.open_ports_text)) { v -> save { it.copy(openPorts = v) } }
+            Field(stringResource(R.string.server), s.server, stringResource(R.string.server_text), ::isServerUrl, stringResource(R.string.server_invalid)) { v -> save { it.copy(server = v) } }
         }
         Field(stringResource(R.string.relay_key), s.relayKey, stringResource(R.string.relay_key_text),
-            { it.isEmpty() || it.length >= 16 }, stringResource(R.string.relay_key_invalid)) { save(s.copy(relayKey = it)) }
+            { it.isEmpty() || it.length >= 16 }, stringResource(R.string.relay_key_invalid)) { v -> save { it.copy(relayKey = v) } }
         ServerLine(state)
     }
     Section {
@@ -163,8 +188,8 @@ private fun SmartHomeSection(state: UiState, client: Client) = Section(stringRes
 /** After how long without connection the parents are told. */
 @Composable
 fun AlarmTimes(s: Settings, client: Client) {
-    Slide({ stringResource(R.string.alarm_after, it) }, s.alarmSeconds, 15..300, 5) { client.send(Command.Save(s.copy(alarmSeconds = it))) }
-    Slide({ stringResource(R.string.warn_after, it) }, s.warnSeconds, 5..60, 5) { client.send(Command.Save(s.copy(warnSeconds = it))) }
+    Slide({ stringResource(R.string.alarm_after, it) }, s.alarmSeconds, 15..300, 5) { client.send(Command.Save(client.state.value.settings.copy(alarmSeconds = it))) }
+    Slide({ stringResource(R.string.warn_after, it) }, s.warnSeconds, 5..60, 5) { client.send(Command.Save(client.state.value.settings.copy(warnSeconds = it))) }
 }
 
 fun logText(kind: LogKind): Int = when (kind) {

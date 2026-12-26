@@ -59,6 +59,7 @@ fun ReachScreen(state: UiState, client: Client, requestPermission: (String) -> U
     val reach = state.settings.reach
     val baby = state.role == Role.BABY
     fun save(new: Reach) = client.send(Command.Save(client.state.value.settings.copy(reach = new)))
+    fun now() = client.state.value.settings.reach
     fun ask(call: Boolean, sms: Boolean) {
         if (call && context.checkSelfPermission(Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED) requestPermission(Manifest.permission.CALL_PHONE)
         else if (sms && context.checkSelfPermission(Manifest.permission.SEND_SMS) != PackageManager.PERMISSION_GRANTED) requestPermission(Manifest.permission.SEND_SMS)
@@ -66,10 +67,10 @@ fun ReachScreen(state: UiState, client: Client, requestPermission: (String) -> U
 
     Text(stringResource(if (baby) R.string.reach_baby else R.string.reach_parent), color = MaterialTheme.colorScheme.onSurfaceVariant)
     Section {
-        Toggle(stringResource(R.string.reach_on), reach.on) { save(reach.copy(on = it)) }
+        Toggle(stringResource(R.string.reach_on), reach.on) { save(now().copy(on = it)) }
         if (reach.on) {
-            Slide({ stringResource(if (baby) R.string.reach_delay_baby else R.string.reach_delay_parent, it) }, reach.delayMinutes, 1..15) { save(reach.copy(delayMinutes = it)) }
-            Slide({ stringResource(R.string.reach_repeat, it) }, reach.repeatMinutes, 2..30) { save(reach.copy(repeatMinutes = it)) }
+            Slide({ stringResource(if (baby) R.string.reach_delay_baby else R.string.reach_delay_parent, it) }, reach.delayMinutes, 1..15) { save(now().copy(delayMinutes = it)) }
+            Slide({ stringResource(R.string.reach_repeat, it) }, reach.repeatMinutes, 2..30) { save(now().copy(repeatMinutes = it)) }
             if (baby) Sensitivity(state.settings, client)
         }
         reachChecks(context, reach).filter { !it.ok }.forEach { CheckRow(it, requestPermission) }
@@ -78,12 +79,13 @@ fun ReachScreen(state: UiState, client: Client, requestPermission: (String) -> U
     Section(stringResource(R.string.reach_people)) {
         reach.contacts.forEachIndexed { i, c ->
             fun set(new: Contact) {
-                save(reach.copy(contacts = reach.contacts.toMutableList().also { it[i] = new }))
+                val list = now().contacts
+                if (i in list.indices) save(now().copy(contacts = list.toMutableList().also { it[i] = new }))
                 ask(new.call && !c.call, new.sms && !c.sms)
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 androidx.compose.foundation.layout.Column(Modifier.weight(1f)) { Text(c.name); if (c.name != c.number) Small(c.number) }
-                TextButton({ save(reach.copy(contacts = reach.contacts - c)) }) { Text(stringResource(R.string.remove)) }
+                TextButton({ save(now().copy(contacts = now().contacts - c)) }) { Text(stringResource(R.string.remove)) }
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(c.call, { set(c.copy(call = !c.call)) }, { Text(stringResource(R.string.reach_call)) })
@@ -96,8 +98,8 @@ fun ReachScreen(state: UiState, client: Client, requestPermission: (String) -> U
         var bad by remember { mutableStateOf(false) }
         fun add(name: String, number: String) {
             bad = !isPhoneNumber(number)
-            if (bad || reach.contacts.any { it.number == number }) return
-            save(reach.copy(contacts = reach.contacts + Contact(name.trim().take(40).ifEmpty { number }, number)))
+            if (bad || now().contacts.any { it.number == number }) return
+            save(now().copy(contacts = now().contacts + Contact(name.trim().take(40).ifEmpty { number }, number)))
             ask(true, false)
         }
         val pick = rememberLauncherForActivityResult(PickNumber()) { uri ->

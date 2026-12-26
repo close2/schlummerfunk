@@ -122,7 +122,7 @@ The QR code holds `schlummerfunk://pair?d=` + base64url of
 
 `{"v":1,"s":base64url(secret[32]),"exp":unix seconds,"name":…,"server":"wss://…","relayKey":…,"lan":["192.0.2.7:47113"],"pk":base64url(SHA-256(baby's pub))}`
 
-It is valid for 5 minutes and for one device. The secret is used like a pair key (topics, envelope),
+It is valid for 5 minutes and for up to four devices. The secret is used like a pair key (topics, envelope),
 with these signals:
 
 1. parent → baby `pair-req`: `pub`, `name`. `pub` is an ephemeral P-256 key (base64, X.509 SubjectPublicKeyInfo).

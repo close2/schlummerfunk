@@ -437,3 +437,36 @@ func TestWatchPage(t *testing.T) {
 		t.Errorf("switched off: %v %v", res, err)
 	}
 }
+
+func TestGuessLimiterNotClearedByManyPrefixes(t *testing.T) {
+	hub := NewHub(testConfig(t, map[string]string{"SF_RELAY_KEYS": key, "SF_RELAY_PUBLIC_IP": "203.0.113.5"}), nil)
+	attacker := netip.MustParsePrefix("203.0.113.1/32")
+	for i := range 10 {
+		if _, code := hub.relayAllowed("wrong", attacker); code != "bad-relay-key" {
+			t.Fatalf("attempt %d: got %s", i, code)
+		}
+	}
+	if _, code := hub.relayAllowed("wrong", attacker); code != "rate-limited" {
+		t.Fatalf("expected rate-limited, got %s", code)
+	}
+	// Many other prefixes must not clear the active attacker's limiter.
+	for i := range 10050 {
+		p := netip.MustParsePrefix(fmt.Sprintf("2001:db8:%x:%x::/64", i/256, i%256))
+		hub.relayAllowed("wrong", p)
+	}
+	if _, code := hub.relayAllowed("wrong", attacker); code != "rate-limited" {
+		t.Fatalf("attacker limiter was reset: got %s", code)
+	}
+}
+
+func TestCloudflareTTLWithoutStun(t *testing.T) {
+	hub, url := startHub(t, with(cloudEnv, "SF_STUN_LISTEN", "off"))
+	hub.cloud = func() *iceServer {
+		return &iceServer{URLs: []string{"turn:turn.cloudflare.com:3478?transport=udp"}, Username: "u", Credential: "c"}
+	}
+	p := dial(t, url)
+	p.send(message{T: "ice", RelayKey: key})
+	if m := p.want("ice"); m.TTL != int(cloudLifetime.Seconds()) || !*m.Relay {
+		t.Fatalf("got %+v", m)
+	}
+}

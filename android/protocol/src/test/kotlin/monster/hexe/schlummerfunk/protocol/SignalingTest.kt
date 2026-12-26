@@ -28,6 +28,7 @@ class SignalingTest {
         val others = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
         val signals = CopyOnWriteArrayList<Signal>()
         val errors = CopyOnWriteArrayList<String>()
+        val errorIds = CopyOnWriteArrayList<String?>()
         @Volatile var reachable = 0
         val signaling = Signaling(scope, role, this, known = known)
         private val sequence = SignalSequence()
@@ -36,7 +37,7 @@ class SignalingTest {
         override fun onReachable(id: String) { reachable++ }
         override fun onStateChanged() {}
         override fun onOtherServers(url: String, others: List<String>) { this.others[url] = others }
-        override fun onServerError(url: String, code: String) { errors += code }
+        override fun onServerError(url: String, code: String, id: String?) { errors += code; errorIds += id }
         fun send(k: String) = onThread { signaling.send("p", sequence.number(Signal(k, 1, 1, role.wire))) }
     }
 
@@ -150,9 +151,15 @@ class SignalingTest {
             assertFalse("slow noise", alive)
         }
         assertTrue(got.isEmpty())
-        val good = Frame("msg", data = key.seal(Signal("hello", sid = "a"), Role.PARENT, key.lanTopic))
-        assertFalse("a paired phone may stay", talk(Frame("join", topic = key.lanTopic).encode(), good.encode()))
-        assertEquals(1, got.size)
+        // Flooding idle unauthenticated sockets must not lock out a paired phone.
+        val flood = List(30) { Socket("127.0.0.1", lan.port) }
+        try {
+            val good = Frame("msg", data = key.seal(Signal("hello", sid = "a"), Role.PARENT, key.lanTopic))
+            assertFalse("a paired phone may stay", talk(Frame("join", topic = key.lanTopic).encode(), good.encode()))
+            assertEquals(1, got.size)
+        } finally {
+            flood.forEach { try { it.close() } catch (_: java.io.IOException) { } }
+        }
         lan.close()
     }
 
@@ -168,6 +175,15 @@ class SignalingTest {
         eventually("ice servers") { onThread { baby.signaling.iceServers("p").size == 2 && parent.signaling.iceServers("p").size == 1 } }
         assertTrue(onThread { baby.signaling.hasRelay("p") }); assertFalse(onThread { parent.signaling.hasRelay("p") })
         assertTrue("bad-relay-key" in parent.errors)
+
+        // A second device taking the baby phone's place reports "replaced" with the peer id.
+        val hijacker = Phone(Role.BABY)
+        onThread { hijacker.signaling.add("p", key, url, null) }
+        eventually("replaced reports peer id") { "replaced" in baby.errors && "p" in baby.errorIds }
+        val babyBefore = baby.reachable
+        val parentBefore = parent.reachable
+        onThread { hijacker.signaling.remove("p"); baby.signaling.joinAgain("p") }
+        eventually("rejoined") { baby.reachable > babyBefore && parent.reachable > parentBefore }
 
         // The server restarts: both come back without help.
         val before = parent.reachable
