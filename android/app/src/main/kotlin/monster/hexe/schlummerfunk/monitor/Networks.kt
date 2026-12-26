@@ -9,6 +9,7 @@ import android.net.NetworkRequest
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
+import android.os.SystemClock
 import java.io.IOException
 import java.net.Inet4Address
 import java.net.InetSocketAddress
@@ -122,14 +123,27 @@ class Discovery(context: Context, private val scope: CoroutineScope) {
     private val nsd = context.getSystemService(NsdManager::class.java)
     private val multicast = context.applicationContext.getSystemService(WifiManager::class.java)
         .createMulticastLock("schlummerfunk:discovery").apply { setReferenceCounted(false) }
+    /** Many phones ignore questions from the network while their screen is off, unless somebody holds this. */
+    private val answering = context.applicationContext.getSystemService(WifiManager::class.java)
+        .createMulticastLock("schlummerfunk:announce").apply { setReferenceCounted(false) }
+    private var announcedAt = 0L
     private var registration: NsdManager.RegistrationListener? = null
     private var discovery: NsdManager.DiscoveryListener? = null
     private val found = HashMap<String, InetSocketAddress>()
     private val queue = ArrayDeque<NsdServiceInfo>()
     private var resolving = false
 
+    /** While a phone is [missing], this one must be easy to find. Android sends an announcement only once, so it is repeated. */
+    fun beFound(port: Int, missing: Boolean) {
+        if (!missing) { if (answering.isHeld) answering.release() } else {
+            if (!answering.isHeld) answering.acquire()
+            if (SystemClock.elapsedRealtime() - announcedAt > AGAIN_MS) announce(port)
+        }
+    }
+
     fun announce(port: Int) {
-        stopAnnouncing()
+        unregister()
+        announcedAt = SystemClock.elapsedRealtime()
         val info = NsdServiceInfo().apply { serviceName = Crypto.randomId(); serviceType = TYPE; this.port = port }
         val l = object : NsdManager.RegistrationListener {
             override fun onServiceRegistered(info: NsdServiceInfo?) {}
@@ -142,6 +156,11 @@ class Discovery(context: Context, private val scope: CoroutineScope) {
     }
 
     fun stopAnnouncing() {
+        unregister()
+        if (answering.isHeld) answering.release()
+    }
+
+    private fun unregister() {
         registration?.let { try { nsd.unregisterService(it) } catch (_: IllegalArgumentException) { } }
         registration = null
     }
@@ -207,5 +226,6 @@ class Discovery(context: Context, private val scope: CoroutineScope) {
 
     private companion object {
         const val TYPE = "_sfk1._tcp"
+        const val AGAIN_MS = 5 * 60_000L
     }
 }

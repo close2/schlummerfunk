@@ -146,6 +146,11 @@ fun Slide(title: @Composable (Int) -> String, value: Int, range: IntRange, step:
     }
 }
 
+/** For how long something runs. 0: until somebody stops it. */
+@Composable
+fun Minutes(minutes: Int, choose: (Int) -> Unit) =
+    Choice(listOf(15, 30, 60, 0).map { it to if (it == 0) stringResource(R.string.sound_endless) else stringResource(R.string.sound_minutes, it) }, minutes, choose)
+
 @Composable
 fun <T> Choice(options: List<Pair<T, String>>, selected: T, choose: (T) -> Unit) {
     androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

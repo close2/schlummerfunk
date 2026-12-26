@@ -27,6 +27,7 @@ type IceService struct {
 	server *turn.Server
 	relay  *relayNet
 	limits *Limits
+	cloud  *Cloudflare // nil: not used
 	allocs atomic.Int64
 	errors atomic.Uint64
 }

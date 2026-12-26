@@ -1,6 +1,6 @@
 name: server
 on:
-  push: { branches: [main], paths: ["server/**", ".github/workflows/server.yml"] }
+  push: { branches: [main], paths: ["server/**", "protocol/vectors.json", ".github/workflows/server.yml"] }
   pull_request: { paths: ["server/**"] }
 permissions: { contents: read }
 jobs:
@@ -14,4 +14,6 @@ jobs:
       - run: test -z "$(gofmt -l .)"
       - run: go vet ./...
       - run: go test -race ./...
+      - name: The page for browsers, in Chrome
+        run: go build -o /tmp/sfserver . && CHROMIUM=google-chrome timeout 300 node --experimental-websocket testdata/watch.mjs /tmp/sfserver
       - run: GOARCH=arm64 CGO_ENABLED=0 go build -o /dev/null .

@@ -16,6 +16,9 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -62,10 +65,12 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
@@ -73,6 +78,7 @@ import androidx.compose.ui.unit.dp
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import kotlin.math.roundToInt
 import kotlin.random.Random
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -87,10 +93,11 @@ import monster.hexe.schlummerfunk.common.PairInfo
 import monster.hexe.schlummerfunk.common.UiState
 import monster.hexe.schlummerfunk.monitor.MonitorService
 import monster.hexe.schlummerfunk.monitor.readPower
+import monster.hexe.schlummerfunk.protocol.AlarmReason
 import monster.hexe.schlummerfunk.protocol.LinkHealth
 import monster.hexe.schlummerfunk.protocol.Role
 
-private enum class Screen { HOME, PAIR, SETTINGS, CHECK, LOG, REACH }
+private enum class Screen { HOME, PAIR, SETTINGS, CHECK, LOG, REACH, WATCH }
 
 class MainActivity : ComponentActivity() {
     private lateinit var client: Client
@@ -123,8 +130,14 @@ class MainActivity : ComponentActivity() {
         client.send(Command.Opened)
     }
 
+    override fun onStart() {
+        super.onStart()
+        client.send(Command.Visible(true))
+    }
+
     override fun onStop() {
         super.onStop()
+        client.send(Command.Visible(false))
         // Nobody is watching any more: spare camera, battery and data.
         if (!isChangingConfigurations) client.state.value.pairs.filter { it.want.video }
             .forEach { client.send(Command.SetWant(it.id, it.want.copy(video = false))) }
@@ -181,7 +194,9 @@ class MainActivity : ComponentActivity() {
                 if (!state.running) start(true)
             }
         }
-        val night = state.running && state.settings.nightScreen && charging
+        val lit = state.running && state.role == Role.BABY && state.light > 0
+        val night = state.running && state.settings.nightScreen && charging || lit
+        LaunchedEffect(lit) { if (lit) dark = true }
         LaunchedEffect(night, lastTouch, screen) {
             if (night && screen == Screen.HOME && state.babies.none { it.videoOn && state.pairs.any { p -> p.id == it.id && p.want.video } }) {
                 delay(30_000)
@@ -190,28 +205,29 @@ class MainActivity : ComponentActivity() {
         }
         LaunchedEffect(state.running, state.ringing) { 
             // After a crash the baby phone stays dark until somebody touches it.
-            if (state.ringing || !state.running && state.loaded && state.role != Role.BABY) dark = false
+            if (state.ringing && !brightens(state) || !state.running && state.loaded && state.role != Role.BABY) dark = false
          }
         DisposableEffect(night, dark) {
             if (night || dark) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            window.attributes = window.attributes.apply { screenBrightness = if (dark) 0.01f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE }
             onDispose { }
         }
+        LaunchedEffect(dark) { if (!dark) brightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE) } // otherwise the night screen decides
         if (dark) return NightScreen(state) { dark = false }
 
         BackHandler(screen != Screen.HOME) {
-            if (screen == Screen.PAIR) client.send(Command.EndPairing)
+            if (screen == Screen.PAIR || screen == Screen.WATCH) client.send(Command.EndPairing)
             screen = Screen.HOME
         }
         Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Column(Modifier.widthIn(max = 640.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (!state.loaded) return@Column CircularProgressIndicator()
                 if (screen != Screen.HOME) Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton({ if (screen == Screen.PAIR) client.send(Command.EndPairing); screen = Screen.HOME }) {
+                    IconButton({ if (screen == Screen.PAIR || screen == Screen.WATCH) client.send(Command.EndPairing); screen = Screen.HOME }) {
                         Icon(painterResource(R.drawable.ic_back), stringResource(R.string.back))
                     }
                     Text(stringResource(when (screen) {
                         Screen.PAIR -> if (state.role == Role.BABY) R.string.pair_add_parent else R.string.pair_add_baby
+                        Screen.WATCH -> R.string.watch_add
                         Screen.SETTINGS -> R.string.settings
                         Screen.CHECK -> R.string.check
                         Screen.REACH -> R.string.reach
@@ -221,6 +237,7 @@ class MainActivity : ComponentActivity() {
                 when (screen) {
                     Screen.HOME -> if (state.role == null) Welcome() else Home(state, { screen = it }) { dark = true }
                     Screen.PAIR -> PairScreen(state, client) { client.send(Command.EndPairing); screen = Screen.HOME }
+                    Screen.WATCH -> WatchScreen(state, client) { client.send(Command.EndPairing); screen = Screen.HOME }
                     Screen.SETTINGS -> SettingsScreen(state, client) { screen = Screen.REACH }
                     Screen.REACH -> ReachScreen(state, client, ::requestPermission)
                     Screen.CHECK -> CheckScreen(state, client, ::requestPermission)
@@ -229,6 +246,8 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    private fun brightness(value: Float) { window.attributes = window.attributes.apply { screenBrightness = value } }
 
     @Composable
     private fun Welcome() {
@@ -256,6 +275,7 @@ class MainActivity : ComponentActivity() {
         var editing by rememberSaveable { mutableStateOf(false) }
         val baby = state.role == Role.BABY
         val pairs = state.pairs.filter { it.role == state.role }
+        val phones = pairs.filter { !it.viewer }
         RoleSwitch(state)
         if (state.running) {
             if (baby) BabyPhoneView(state) else ParentPhoneView(state, client) {
@@ -274,7 +294,7 @@ class MainActivity : ComponentActivity() {
                 Modifier.fillMaxWidth().padding(vertical = 8.dp).heightIn(min = 88.dp), shape = RoundedCornerShape(32.dp)) { Text(stringResource(R.string.start), style = MaterialTheme.typography.headlineSmall) }
             if (problems.isNotEmpty()) Section { problems.forEach { CheckRow(it, ::requestPermission) } }
         }
-        if (pairs.isEmpty()) Text(stringResource(if (baby) R.string.first_baby else R.string.first_parent), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (phones.isEmpty()) Text(stringResource(if (baby) R.string.first_baby else R.string.first_parent), color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (baby) Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(MaterialTheme.colorScheme.surfaceContainer).clickable { editing = true }.padding(16.dp),
             Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
             Avatar(state.settings.babySymbol, state.settings.babyPhoto, 56.dp)
@@ -289,8 +309,9 @@ class MainActivity : ComponentActivity() {
         Section(stringResource(R.string.pairs)) {
             pairs.forEach { PairRow(it) }
             val text = stringResource(if (baby) R.string.pair_add_parent else R.string.pair_add_baby)
-            if (pairs.isEmpty()) Button({ go(Screen.PAIR) }, Modifier.fillMaxWidth().heightIn(min = 56.dp)) { Text(text) }
+            if (phones.isEmpty()) Button({ go(Screen.PAIR) }, Modifier.fillMaxWidth().heightIn(min = 56.dp)) { Text(text) }
             else TextButton({ go(Screen.PAIR) }) { Text(text) }
+            if (baby && phones.isNotEmpty() && state.settings.server.isNotEmpty()) TextButton({ go(Screen.WATCH) }) { Text(stringResource(R.string.watch_add)) }
         }
         Section(stringResource(R.string.reach)) {
             val reach = state.settings.reach
@@ -350,7 +371,7 @@ class MainActivity : ComponentActivity() {
         var renaming by remember { mutableStateOf<String?>(null) }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             var menu by remember { mutableStateOf(false) }
-            if (pair.role == Role.PARENT) Avatar(pair.symbol, pair.photo, 36.dp) else Symbol(R.drawable.ic_phone, MaterialTheme.colorScheme.onSurfaceVariant)
+            if (pair.role == Role.PARENT) Avatar(pair.symbol, pair.photo, 36.dp) else Symbol(if (pair.viewer) R.drawable.ic_video else R.drawable.ic_phone, MaterialTheme.colorScheme.onSurfaceVariant)
             Text(pair.name, Modifier.weight(1f).padding(start = 12.dp))
             Box {
                 IconButton({ menu = true }) { Icon(painterResource(R.drawable.ic_menu), stringResource(R.string.more)) }
@@ -390,10 +411,20 @@ class MainActivity : ComponentActivity() {
         // Moves so that the text does not burn into the screen.
         LaunchedEffect(Unit) { while (true) { x = Random.nextFloat() - 0.5f; y = Random.nextFloat() - 0.5f; delay(60_000) } }
         val health = state.babies.maxOfOrNull { it.health } ?: LinkHealth.WAITING
-        val good = if (state.role == Role.BABY) state.micOk && (state.listeners.isNotEmpty() || state.alone) else health == LinkHealth.OK
+        val good = if (state.role == Role.BABY) state.micOk && (state.listeners.any { !it.viewer } || state.alone) else health == LinkHealth.OK
         BackHandler(onBack = wake)
-        Box(Modifier.fillMaxSize().background(Color.Black).clickable(onClick = wake), contentAlignment = Alignment.Center) {
-            val color = if (good && state.problems.isEmpty()) Color(0xFF3A5E47) else Color(0xFF8A6A28)
+        // The night light of the baby phone, or the gentle light for the parents. Both come and go slowly.
+        val baby = state.role == Role.BABY
+        var heard by remember { mutableStateOf(false) }
+        val noisy = !baby && state.settings.brighten && state.babies.any { it.noisy && it.pausedLatest == 0L }
+        LaunchedEffect(noisy) { if (!noisy) delay(20_000); heard = noisy }
+        val target = if (baby) state.light / 100f else if (heard) 1f else 0f
+        val glow by animateFloatAsState(target, tween(if (baby) 4_000 else 20_000, easing = LinearEasing), label = "glow")
+        LaunchedEffect(Unit) { snapshotFlow { (glow * 50).roundToInt() }.collect { brightness(DARK + it / 50f * 0.3f) } }
+        val lit = if (baby) Color(0xFFC01800) else Color(0xFF7A5522)
+        val background = lerp(Color.Black, lit, (glow * 4).coerceAtMost(1f) * (0.4f + 0.6f * glow))
+        Box(Modifier.fillMaxSize().background(background).clickable(onClick = wake), contentAlignment = Alignment.Center) {
+            val color = if (glow > 0.03f) Color.Black else if (good && state.problems.isEmpty()) Color(0xFF3A5E47) else Color(0xFF8A6A28)
             Column(Modifier.offset((x * 120).dp, (y * 400).dp), Arrangement.spacedBy(6.dp), Alignment.CenterHorizontally) {
                 Symbol(if (good) R.drawable.ic_status else R.drawable.ic_warning, color, 44.dp)
                 Text(stringResource(if (good) R.string.health_ok else if (state.role == Role.BABY) R.string.baby_nobody else R.string.health_waiting), color = color,
@@ -408,6 +439,11 @@ class MainActivity : ComponentActivity() {
     companion object {
         /** Another name of this activity that only this app can use. */
         const val RESUME = "monster.hexe.schlummerfunk.ui.ResumeActivity"
+        private const val DARK = 0.01f
+
+        /** Only a noisy baby: then the night screen itself is the signal. */
+        private fun brightens(state: UiState) = state.settings.brighten && state.problems.all { it.reason == AlarmReason.NOISE }
+
         private const val RELEASES = "https://github.com/close2/schlummerfunk/releases/latest"
 
         private fun newerVersion(): String? = try {

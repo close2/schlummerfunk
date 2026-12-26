@@ -419,3 +419,21 @@ func TestRelayForwards(t *testing.T) {
 		pass(parent, baby, fmt.Sprintf("voice %d", i))
 	}
 }
+
+func TestWatchPage(t *testing.T) {
+	_, url := startHub(t, nil)
+	for path, kind := range map[string]string{"/watch": "text/html", "/watch/app.js": "text/javascript", "/watch/style.css": "text/css"} {
+		res, err := http.Get(url + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != 200 || !strings.HasPrefix(res.Header.Get("Content-Type"), kind) || !strings.Contains(res.Header.Get("Content-Security-Policy"), "default-src 'none'") {
+			t.Errorf("%s: %d %v", path, res.StatusCode, res.Header)
+		}
+	}
+	_, url = startHub(t, map[string]string{"SF_WATCH_PAGE": "false"})
+	if res, err := http.Get(url + "/watch/"); err != nil || res.StatusCode != 404 {
+		t.Errorf("switched off: %v %v", res, err)
+	}
+}

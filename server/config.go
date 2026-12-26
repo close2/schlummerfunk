@@ -35,6 +35,8 @@ type Config struct {
 	RelayAddressBytes int64 // a day
 	RelayMaxBits      int64 // a second
 	Relay             RelayLimits
+	Cloudflare        CloudflareConfig
+	Watch             bool // serves the page for browsers
 
 	TLSListen     string
 	TLSPublicPort int
@@ -59,7 +61,10 @@ type RelayLimits struct {
 	AllocationsPerAddress, MaxAllocations           int
 }
 
-func (c *Config) RelayEnabled() bool { return c.RelayOpen || len(c.RelayKeys) > 0 }
+// RelayEnabled is about the relay of this server, not the one of Cloudflare.
+func (c *Config) RelayEnabled() bool {
+	return c.RelayPublicIP != nil && (c.RelayOpen || len(c.RelayKeys) > 0)
+}
 
 func LoadConfig(getenv func(string) string) (*Config, error) {
 	str := func(name, def string) string {
@@ -157,29 +162,63 @@ func LoadConfig(getenv func(string) string) (*Config, error) {
 		fail("OTHER_SERVERS", fmt.Errorf("phones use at most %d", maxOtherServers))
 	}
 
-	switch v := str("RELAY_OPEN", "false"); v {
-	case "true", "false":
-		c.RelayOpen = v == "true"
-	default:
-		fail("RELAY_OPEN", fmt.Errorf("must be true or false"))
-	}
-
-	keys := str("RELAY_KEYS", "")
-	if file := str("RELAY_KEYS_FILE", ""); file != "" {
-		b, err := os.ReadFile(file)
-		if err != nil {
-			fail("RELAY_KEYS_FILE", err)
+	yes := func(name, def string) bool {
+		v := str(name, def)
+		if v != "true" && v != "false" {
+			fail(name, fmt.Errorf("must be true or false"))
 		}
-		keys += "\n" + string(b)
+		return v == "true"
 	}
-	c.RelayKeys = splitList(keys)
+	secret := func(name string) string {
+		v := str(name, "")
+		if file := str(name+"_FILE", ""); file != "" {
+			b, err := os.ReadFile(file)
+			if err != nil {
+				fail(name+"_FILE", err)
+			}
+			v += "\n" + string(b)
+		}
+		return strings.TrimSpace(v)
+	}
+	c.RelayOpen = yes("RELAY_OPEN", "false")
+	c.Watch = yes("WATCH_PAGE", "true")
+
+	c.RelayKeys = splitList(secret("RELAY_KEYS"))
 	for _, k := range c.RelayKeys {
 		if len(k) < 16 {
 			fail("RELAY_KEYS", fmt.Errorf("a key needs at least 16 characters"))
 		}
 	}
-	if c.RelayEnabled() {
-		c.RelayPublicIP = net.ParseIP(str("RELAY_PUBLIC_IP", "")).To4()
+	c.Cloudflare = CloudflareConfig{
+		KeyID:          str("CLOUDFLARE_TURN_KEY_ID", ""),
+		Token:          secret("CLOUDFLARE_TURN_TOKEN"),
+		ForAll:         yes("CLOUDFLARE_OPEN", "false"),
+		Always:         yes("CLOUDFLARE_ALWAYS", "false"),
+		MonthlyBytes:   int64(num("CLOUDFLARE_MONTHLY_GB", 0, 0, 1000000)) * 1e9,
+		VideoKbit:      num("CLOUDFLARE_VIDEO_KBIT", 1000, 0, 100000),
+		AccountID:      str("CLOUDFLARE_ACCOUNT_ID", ""),
+		AnalyticsToken: secret("CLOUDFLARE_ANALYTICS_TOKEN"),
+		turnURL:        "https://rtc.live.cloudflare.com/v1/turn/keys",
+		graphURL:       "https://api.cloudflare.com/client/v4/graphql",
+	}
+	if cf := c.Cloudflare; cf.Enabled() {
+		switch {
+		case cf.Token == "":
+			fail("CLOUDFLARE_TURN_TOKEN", fmt.Errorf("the key needs its secret"))
+		case str("CLOUDFLARE_MONTHLY_GB", "") == "":
+			fail("CLOUDFLARE_MONTHLY_GB", fmt.Errorf("traffic at Cloudflare costs money, so set a limit, or 0 for none"))
+		case cf.MonthlyBytes > 0 && (cf.AccountID == "" || cf.AnalyticsToken == ""):
+			fail("CLOUDFLARE_MONTHLY_GB", fmt.Errorf("needs SF_CLOUDFLARE_ACCOUNT_ID and SF_CLOUDFLARE_ANALYTICS_TOKEN to see what was used"))
+		case !cf.ForAll && len(c.RelayKeys) == 0:
+			fail("CLOUDFLARE_TURN_KEY_ID", fmt.Errorf("nobody could use it: set SF_RELAY_KEYS or SF_CLOUDFLARE_OPEN=true"))
+		}
+	} else if cf.Token != "" {
+		fail("CLOUDFLARE_TURN_KEY_ID", fmt.Errorf("missing for SF_CLOUDFLARE_TURN_TOKEN"))
+	}
+	ip := str("RELAY_PUBLIC_IP", "")
+	// With Cloudflare the keys make sense without an own relay.
+	if c.RelayOpen || len(c.RelayKeys) > 0 && (ip != "" || !c.Cloudflare.Enabled()) {
+		c.RelayPublicIP = net.ParseIP(ip).To4()
 		if c.RelayPublicIP == nil {
 			fail("RELAY_PUBLIC_IP", fmt.Errorf("a public IPv4 address is required for the relay"))
 		}
@@ -215,6 +254,24 @@ func (c *Config) RelaySummary() string {
 	}
 	return fmt.Sprintf("for everybody, %d Mbit/s, %s, %s, %d keys without limits", c.RelayMaxBits/1e6,
 		limit(c.RelayMonthlyBytes, "a month"), limit(c.RelayAddressBytes, "a day for each address"), len(c.RelayKeys))
+}
+
+func (c *Config) CloudflareSummary() string {
+	cf := c.Cloudflare
+	if !cf.Enabled() {
+		return "off"
+	}
+	who, when, limit := "with a key", "if the own relay gives nothing", "no limit a month"
+	if cf.ForAll {
+		who = "for everybody"
+	}
+	if cf.Always {
+		when = "always"
+	}
+	if cf.MonthlyBytes > 0 {
+		limit = fmt.Sprintf("%d GB a month", cf.MonthlyBytes/1e9)
+	}
+	return who + ", " + when + ", " + limit
 }
 
 func splitList(s string) []string {

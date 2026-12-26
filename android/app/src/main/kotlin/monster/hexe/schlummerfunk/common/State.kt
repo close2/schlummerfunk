@@ -4,6 +4,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import monster.hexe.schlummerfunk.protocol.AlarmReason
 import monster.hexe.schlummerfunk.protocol.LinkHealth
+import monster.hexe.schlummerfunk.protocol.Mqtt
 import monster.hexe.schlummerfunk.protocol.Role
 import monster.hexe.schlummerfunk.protocol.SoundFile
 import monster.hexe.schlummerfunk.protocol.Want
@@ -62,6 +63,17 @@ data class Reach(
     val ready get() = on && (calls || texts || telegram || ntfyUrl.isNotEmpty() || matrixRoom.isNotEmpty() || signal || whatsapp)
 }
 
+/** Where a smart home is told what happens. This phone only sends and takes no orders. */
+@Serializable
+data class Home(
+    val on: Boolean = false,
+    val webhook: String = "",
+    /** See Broker.parse. */
+    val broker: String = "",
+    val user: String = "",
+    val password: String = "",
+)
+
 @Serializable
 data class Settings(
     val deviceName: String = "",
@@ -74,6 +86,10 @@ data class Settings(
     /** Noise that is certainly not the baby neither switches on the sound nor rings. */
     val filterOthers: Boolean = false,
     val noiseAlert: Boolean = false,
+    /** Quiet noises have to last longer before it rings. */
+    val quietLater: Boolean = false,
+    /** The night screen becomes slowly brighter when the baby is heard. */
+    val brighten: Boolean = false,
     val warnSeconds: Int = 10,
     val alarmSeconds: Int = 30,
     val watchdog: Boolean = true,
@@ -96,6 +112,7 @@ data class Settings(
     val openPorts: Boolean = false,
     val checkUpdates: Boolean = true,
     val reach: Reach = Reach(),
+    val home: Home = Home(),
 )
 
 @Serializable
@@ -103,7 +120,7 @@ enum class Route { NONE, LOCAL, DIRECT, RELAY }
 
 @Serializable
 data class PairInfo(val id: String, val name: String, val role: Role, val server: String, val hasRelayKey: Boolean, val want: Want,
-    val symbol: String = "", val photo: String = "")
+    val symbol: String = "", val photo: String = "", val viewer: Boolean = false)
 
 /** One noise in the child's room. [kind]: SoundKind.id. Times are wall clock. */
 @Serializable
@@ -150,11 +167,24 @@ data class BabyState(
     val gaps: List<String> = emptyList(),
     val alarmAt: Long = 0,
     val talking: Boolean = false,
+    /** The picture is wanted, but for so many seconds nothing new has arrived. */
+    val pictureAge: Int = 0,
+    /** Noise alerts wait until the baby sleeps: until then if it stays quiet, and at the latest. Wall clock, 0: they do not. */
+    val pausedUntil: Long = 0,
+    val pausedLatest: Long = 0,
+    /** Night light of the baby phone in percent. Null: it has none. */
+    val light: Int? = null,
+    /** Its screen is off or shows something else. */
+    val lightHidden: Boolean = false,
+    /** Noise that is reason enough for an alert. */
+    val crying: Boolean = false,
+    /** When something has moved. Wall clock. */
+    val movedAt: Long = 0,
 )
 
-/** What the baby phone knows about one parent phone. */
+/** What the baby phone knows about one parent phone, or about a browser ([viewer]), which never replaces a parent phone. */
 @Serializable
-data class ListenerState(val id: String, val name: String, val route: Route, val watching: Boolean, val talking: Boolean)
+data class ListenerState(val id: String, val name: String, val route: Route, val watching: Boolean, val talking: Boolean, val viewer: Boolean = false)
 
 @Serializable
 enum class PairingPhase { SHOW_CODE, CONFIRM, SEARCHING, WAIT_CONFIRM, DONE, REFUSED, EXPIRED, INVALID, OUTDATED, FULL }
@@ -195,6 +225,15 @@ data class UiState(
     val hot: Boolean = false,
     /** Baby phone: no parent phone is there, so it calls or writes by itself. */
     val alone: Boolean = false,
+    /** Baby phone: brightness of the night light in percent. */
+    val light: Int = 0,
+    val noisy: Boolean = false,
+    val movedAt: Long = 0,
+    val battery: Int? = null,
+    val charging: Boolean? = null,
+    /** What the smart home says. Null: not set up. */
+    val homeBroker: Mqtt.State? = null,
+    val homeWebhook: Boolean? = null,
     /** Latest result of every way to reach somebody. */
     val reached: Map<Channel, Boolean> = emptyMap(),
 )
@@ -223,10 +262,17 @@ sealed interface Command {
     @Serializable data class SetProfile(val id: String?, val name: String, val symbol: String, val photo: String) : Command
     @Serializable data class TestReach(val channel: Channel) : Command
     @Serializable data class TestAlarm(val on: Boolean) : Command
+    /** No noise alerts until the baby sleeps. */
+    @Serializable data class Pause(val id: String, val on: Boolean) : Command
+    /** [percent] 0: off. [minutes] 0: until it is switched off. */
+    @Serializable data class Light(val id: String, val percent: Int, val minutes: Int) : Command
+    /** The user interface is on the screen, or no longer. */
+    @Serializable data class Visible(val on: Boolean) : Command
+    @Serializable data object TestHome : Command
 }
 
 @Serializable
-enum class LogKind { STARTED, STOPPED, CONNECTED, LOST, RESTORED, NOISE, MOTION, MIC_FAILED, BABY_BATTERY, PARENT_BATTERY, UNPLUGGED, HOT, WATCHDOG, LISTENING, LEFT, WATCHING, VIDEO_OFF, TALK, PAIRED, SOUND, NOTIFIED, NOTIFY_FAILED, SOUND_FAILED }
+enum class LogKind { STARTED, STOPPED, CONNECTED, LOST, RESTORED, NOISE, MOTION, MIC_FAILED, BABY_BATTERY, PARENT_BATTERY, UNPLUGGED, HOT, WATCHDOG, LISTENING, LEFT, WATCHING, VIDEO_OFF, TALK, PAIRED, SOUND, NOTIFIED, NOTIFY_FAILED, SOUND_FAILED, PAUSED, PAUSE_OVER, LIGHT }
 
 @Serializable
 data class LogEntry(val time: Long, val kind: LogKind, val who: String = "", val detail: String = "")

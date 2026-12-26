@@ -22,17 +22,19 @@ data class Invite(
 ) {
     val secret: ByteArray get() = Base64.getUrlDecoder().decode(s)
 
-    fun encode(): String = PREFIX + Wire.json.encodeToString(serializer(), this).toByteArray().toBase64Url()
+    fun encode(prefix: String = PREFIX): String = prefix + Wire.json.encodeToString(serializer(), this).toByteArray().toBase64Url()
 
     companion object {
         private const val PREFIX = "schlummerfunk://pair?d="
+        /** Shown by a browser that wants to watch: [pk] is its own key, and the baby phone scans the code. */
+        const val WATCH = "schlummerfunk://watch?d="
         const val LIFETIME_SECONDS = 300L
 
         fun create(name: String, server: String, relayKey: String?, lan: List<String>, nowSeconds: Long) =
             Invite(PROTOCOL_VERSION, Crypto.randomBytes(32).toBase64Url(), nowSeconds + LIFETIME_SECONDS, name, server, relayKey, lan)
 
-        fun decode(text: String): Invite? {
-            val body = text.trim().takeIf { it.startsWith(PREFIX) && it.length < 8192 }?.removePrefix(PREFIX) ?: return null
+        fun decode(text: String, prefix: String = PREFIX): Invite? {
+            val body = text.trim().takeIf { it.startsWith(prefix) && it.length < 8192 }?.removePrefix(prefix) ?: return null
             return try {
                 Wire.decode(serializer(), String(Base64.getUrlDecoder().decode(body)))
                     ?.takeIf { it.v >= 1 && it.secret.size == 32 && isServerUrl(it.server) }

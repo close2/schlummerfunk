@@ -43,6 +43,8 @@ data class StoredPair(
     val photo: String = "",
     /** Name and picture were chosen on this phone, so those of the baby phone do not replace them. */
     val ownProfile: Boolean = false,
+    /** Baby phone: the other side is a browser that may only watch. */
+    val viewer: Boolean = false,
 )
 
 @Serializable
@@ -64,6 +66,8 @@ data class Stored(
     /** Media volume before the app has changed it, and what it was changed to. -1: not changed. */
     val mediaBefore: Int = -1,
     val mediaSet: Int = -1,
+    /** Random name of this phone for a smart home. */
+    val homeId: String = "",
     /** Baby phone: sounds that parents have sent. */
     val files: List<SoundFile> = emptyList(),
 )

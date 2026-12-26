@@ -37,6 +37,8 @@ enum class SoundKind(val names: List<String>, val filter: Pair<Float, Float>? = 
     UNKNOWN(emptyList());
 
     val id: String get() = name.lowercase()
+    /** Comes from a person and therefore is no click. */
+    val human: Boolean get() = this == CRY || this == VOICE || this == COUGH
 
     companion object {
         fun of(id: String?): SoundKind? = entries.find { it.id == id }

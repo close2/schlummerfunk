@@ -411,14 +411,15 @@ class EndToEndTest {
         eventually("picture arrives") { seen().videoWidth > 0 }
 
         // The relay is busy: a smaller picture, then none, then all again.
-        eventually("large picture") { maxOf(seen().videoWidth, seen().videoHeight) > 640 }
+        // WebRTC makes it a third smaller while the emulator is busy: 640 instead of 960 or 1024. Half of it is at most 512.
+        eventually("large picture") { maxOf(seen().videoWidth, seen().videoHeight) > 600 }
         Rtc.videoLimit = 300
-        eventually("small picture") { seen().videoLimit == 300 && seen().videoOn && maxOf(seen().videoWidth, seen().videoHeight) in 1..640 }
+        eventually("small picture") { seen().videoLimit == 300 && seen().videoOn && maxOf(seen().videoWidth, seen().videoHeight) in 1..600 }
         Rtc.videoLimit = 0
         eventually("no picture") { seen().videoLimit == 0 && !seen().videoOn }
         assertEquals(LinkHealth.OK, seen().health)
         Rtc.videoLimit = null
-        eventually("large picture again") { seen().videoLimit == null && seen().videoOn && maxOf(seen().videoWidth, seen().videoHeight) > 640 }
+        eventually("large picture again") { seen().videoLimit == null && seen().videoOn && maxOf(seen().videoWidth, seen().videoHeight) > 600 }
         parent.on { (parent.monitor as ParentMonitor).setWant("p", Want()) }
 
         val stable = SystemClock.elapsedRealtime() + 20_000
@@ -553,6 +554,78 @@ class EndToEndTest {
         eventually("all three hear the baby") { listOf(mum, dad, grandma).all(::hears) }
         repeat(20) { assertTrue("and stay connected", listOf(mum, dad, grandma).all(::hears)); Thread.sleep(500) }
         assertEquals(3, baby.state().listeners.size)
+    }
+
+    /** Night light, a pause for the alerts, and a browser that may only watch. */
+    @Test fun lightPauseAndViewer() = Inbox().use { inbox ->
+        MonitorService.cameraReady = true
+        val baby = Phone(Role.BABY, "baby"); val parent = Phone(Role.PARENT, "parent"); val viewer = Phone(Role.PARENT, "viewer")
+        val port = baby.on { baby.signaling.listen(0) }
+        val lan = listOf("127.0.0.1:$port")
+        val key = Crypto.randomBytes(32).toBase64(); val viewerKey = Crypto.randomBytes(32).toBase64()
+        baby.start(StoredPair("p", "Parent", Role.BABY, key, ""))
+        baby.on {
+            baby.store.update { it.copy(pairs = it.pairs + StoredPair("v", "Browser", Role.BABY, viewerKey, "", viewer = true)) }
+            baby.signaling.add("v", PairKeys(java.util.Base64.getDecoder().decode(viewerKey)), "", null)
+        }
+        fun monitor(p: Phone) = p.monitor as ParentMonitor
+        viewer.start(StoredPair("v", "Baby", Role.PARENT, viewerKey, "", lan = lan))
+        eventually("the browser is connected") { baby.state().listeners.singleOrNull()?.viewer == true && viewer.state().babies.single().videoAllowed }
+        assertTrue("a browser is no parent phone", baby.on { (baby.monitor as BabyMonitor).somebodyMissing })
+        parent.start(StoredPair("p", "Baby", Role.PARENT, key, "", lan = lan))
+        eventually("the parent phone, too") { parent.state().babies.single().run { health == LinkHealth.OK && level > -90 } }
+        assertFalse(baby.on { (baby.monitor as BabyMonitor).somebodyMissing })
+
+        viewer.on { monitor(viewer).setWant("v", Want(video = true, torch = true)) }
+        eventually("the browser gets a picture") { viewer.state().babies.single().videoWidth > 0 }
+        viewer.state().babies.single().run { assertEquals("4:3, $videoWidth x $videoHeight", 4 * minOf(videoWidth, videoHeight), 3 * maxOf(videoWidth, videoHeight)) }
+
+        parent.on { monitor(parent).light("p", 40, 30) }
+        eventually("light") { baby.state().light == 40 && parent.state().babies.single().light == 40 }
+        viewer.on { monitor(viewer).light("v", 90, 0); monitor(viewer).sound("v", true, "white", 20, 0, "", "") }
+        Thread.sleep(3000)
+        assertTrue("a browser decides nothing", baby.state().run { light == 40 && !soundOn })
+        parent.on { monitor(parent).light("p", 0, 0) }
+        eventually("dark") { baby.state().light == 0 }
+
+        fun rings() = parent.state().run { ringing && problems.any { it.reason == AlarmReason.NOISE } }
+        parent.set { it.copy(noiseAlert = true) }
+        parent.on { monitor(parent).pause("p", true) }
+        eventually("pause") { parent.state().babies.single().pausedLatest > 0 }
+        val room = Rtc.babyVoice
+        Rtc.babyVoice = { buffer -> for (i in 0 until buffer.capacity() / 2) { buffer.put(2 * i, 0); buffer.put(2 * i + 1, if (i % 16 < 8) 0x20 else 0xE0.toByte()) } }
+        repeat(20) { assertFalse("pause", rings()); Thread.sleep(500) }
+        parent.on { monitor(parent).pause("p", false) }
+        eventually("rings again") { rings() }
+        Rtc.babyVoice = room
+
+        parent.stop(byUser = true)
+        eventually("only the browser is left") { baby.state().listeners.singleOrNull()?.viewer == true && baby.on { (baby.monitor as BabyMonitor).somebodyMissing } }
+        baby.set { it.copy(babyName = "Mia", reach = Reach(ntfyUrl = inbox.url, delayMinutes = 0)) }
+        eventually("the baby phone looks after itself") { baby.state().run { alone && micLevel != null } }
+        viewer.stop(byUser = true)
+        eventually("and still hears without the browser") { baby.state().run { alone && listeners.isEmpty() && micLevel != null && micLevel in -90f..-40f } }
+    }
+
+    /** With a real browser: ci/emulator-test.sh opens the page of the server and passes on its code. */
+    @Test fun browserWatches() {
+        val arguments = InstrumentationRegistry.getArguments()
+        val code = arguments.getString("watch")
+        assumeTrue("no browser", code != null)
+        client.send(Command.SetRole(Role.BABY))
+        client.send(Command.Save(client.state.value.settings.copy(server = arguments.getString("server").orEmpty())))
+        client.send(Command.SetProfile(null, "Mia", "", ""))
+        client.send(Command.JoinInvite("schlummerfunk://pair?d=AAAA"))
+        eventually("another code is refused") { client.state.value.pairing?.phase == PairingPhase.INVALID }
+        client.send(Command.JoinInvite(code!!))
+        eventually("paired") { client.state.value.run { pairing?.phase == PairingPhase.DONE && pairs.singleOrNull()?.viewer == true } }
+        client.send(Command.EndPairing)
+        tap(R.string.start)
+        eventually("the browser watches", 60) { client.state.value.listeners.singleOrNull()?.run { viewer && watching } == true }
+        // The microphone of an emulator often delivers only zeros. Then the baby phone starts its audio again, and the browser must come back.
+        SystemClock.sleep(20_000)
+        eventually("it still does", 30) { client.state.value.listeners.singleOrNull()?.watching == true }
+        screenshot("9-browser")
     }
 
     /** Nothing on the baby phone may wake the child, and the parents know what still can. */

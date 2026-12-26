@@ -8,12 +8,13 @@ How it is packaged (container, LXC, VM, plain service) is your decision.
 One static Go binary. No database, nothing to back up and nothing to migrate. Only a relay with a monthly limit has a state:
 one small file with the amount used so far.
 
-It does three things:
+It does four things:
 
 | Function | For whom | Transport |
 |---|---|---|
 | **Signaling** (required): two phones find each other | everybody, rate limited | HTTP/WebSocket behind your TLS proxy |
 | **STUN** (strongly recommended): phones learn their public address | everybody | UDP 3478, direct |
+| **Page for browsers** (on by default): a computer or TV can watch | whoever the baby phone has allowed | HTTP behind your TLS proxy, `/watch` |
 | **Relay / TURN** (optional): forwards traffic when no direct connection is possible | with a relay key, or [everybody](#a-relay-for-everybody) within limits | UDP+TCP 3478, optionally TLS 5349, direct |
 
 All content is end-to-end encrypted between the phones. The server never sees audio, video or keys.
@@ -26,12 +27,12 @@ the phones could end up on different ones and never find each other. For a secon
 From the GitHub release (use `arm64` instead of `amd64` where needed):
 
 ```sh
-V=v0.1.12
+V=v0.1.13
 B=https://github.com/close2/schlummerfunk/releases/download/$V
 curl -fLO $B/schlummerfunk-server-linux-amd64 -fLO $B/SHA256SUMS
 sha256sum --ignore-missing -c SHA256SUMS
 install -m 755 schlummerfunk-server-linux-amd64 /usr/local/bin/schlummerfunk-server
-schlummerfunk-server -version      # prints v0.1.12
+schlummerfunk-server -version      # prints v0.1.13
 ```
 
 Or build it:
@@ -41,7 +42,7 @@ cd server
 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=$(git describe --tags --always)" -o schlummerfunk-server .
 ```
 
-It needs Go 1.26 or newer to build, and only a Linux kernel to run (no libc, no CA certificates).
+It needs Go 1.26 or newer to build, and only a Linux kernel to run (no libc). CA certificates are needed only for [Cloudflare's relay](#cloudflares-relay).
 
 ## Requirements
 
@@ -50,7 +51,7 @@ It needs Go 1.26 or newer to build, and only a Linux kernel to run (no libc, no 
 - **Disk:** the binary (about 8 MB), and `SF_STATE_FILE` if the relay has a monthly limit.
 - **User:** an unprivileged user. No capabilities are needed, all default ports are above 1024.
 - **File system:** may be read-only, except for the directory of `SF_STATE_FILE`.
-- **Outgoing connections:** none are needed.
+- **Outgoing connections:** none are needed, except HTTPS to `rtc.live.cloudflare.com` and `api.cloudflare.com` for [Cloudflare's relay](#cloudflares-relay).
 - **Bandwidth:** negligible without relay. With relay, each relayed parent phone costs about 50 kbit/s
   in *and* out for audio, plus up to about 1 Mbit/s each way while video is watched.
 - **Open files:** two per connected phone. Raise `ulimit -n` above `SF_MAX_CONNECTIONS` if you expect thousands.
@@ -80,7 +81,10 @@ Replace the host name if you do not use the default `schlummerfunk.hexe.monster`
 ### Reverse proxy
 
 - Terminates TLS with a publicly trusted certificate. The app refuses unencrypted connections.
-- Forwards `/v1/ws` as WebSocket (HTTP/1.1 `Upgrade`), and `/healthz`.
+- Forwards `/v1/ws` as WebSocket (HTTP/1.1 `Upgrade`), `/healthz`, and `/watch` with everything below it.
+- Passes on the original `Host` header. Browsers are refused otherwise; the app does not mind.
+- Does not change the page below `/watch`: no injected scripts (with Cloudflare: no Web Analytics, Rocket Loader or email obfuscation for this host).
+  The page forbids them, so they would not run, but only cause errors.
 - **Idle timeout of at least 120 seconds**; the app sends a ping every 25 seconds. No limit on the total duration:
   a connection stays open all night.
 - Appends the client address to `X-Forwarded-For`. List the proxy's address in `SF_TRUSTED_PROXIES`,
@@ -121,6 +125,7 @@ Environment variables only. Every one has a default; an invalid value stops the 
 | `SF_STUN_LISTEN` | `:3478` | STUN and relay listener, IPv4 and IPv6; `off` disables it |
 | `SF_STUN_PUBLIC_PORT` | `3478` | port of STUN and relay as seen from the internet. Also used for an external `SF_STUN_HOST`, so keep `3478` if you use one |
 | `SF_OTHER_SERVERS` | none | up to two more servers that take over if this one fails, e.g. `wss://b.example.org`. See [Several servers](#several-servers) |
+| `SF_WATCH_PAGE` | `true` | the page for browsers at `/watch` |
 | `SF_MAX_CONNECTIONS` | `5000` | all WebSocket connections |
 | `SF_MAX_CONNECTIONS_PER_IP` | `32` | per IPv4 address or IPv6 /64 |
 
@@ -231,6 +236,54 @@ With several servers every one counts for itself.
 Useful metrics: `schlummerfunk_relay_month_bytes`, `schlummerfunk_relay_day_bytes`, `schlummerfunk_relay_dropped_packets_total` and
 `schlummerfunk_relay_level` (0 full, 1 small picture, 2 only sound, 3 off). An alert at level 2 or above is worth having. Every change of the level is logged.
 
+## Cloudflare's relay
+
+Instead of the own relay, or if it fails, the server can hand out [Cloudflare's TURN service](https://developers.cloudflare.com/realtime/turn/).
+Nothing in the app needs to change, and also versions that are already installed use it. It helps if your line has too little upload, if ports cannot be opened,
+or in networks that block everything but TCP 443. Cloudflare sees the addresses of the phones and encrypted data, nothing else.
+It costs 0.05 USD per GB sent to the phones, and the first 1000 GB of a month are free (December 2026; check the current prices).
+
+1. In the Cloudflare dashboard, under *Realtime → TURN Server*, create a TURN key. It has an id and an API token.
+2. Create a second API token with the permission *Account Analytics: Read*. The server asks with it how much has been used.
+3. Set the variables and restart. The log line `started` must show the settings after `cloudflare=`.
+
+```sh
+SF_CLOUDFLARE_TURN_KEY_ID=…
+SF_CLOUDFLARE_TURN_TOKEN_FILE=/run/secrets/cloudflare-turn
+SF_CLOUDFLARE_ACCOUNT_ID=…
+SF_CLOUDFLARE_ANALYTICS_TOKEN_FILE=/run/secrets/cloudflare-analytics
+SF_CLOUDFLARE_MONTHLY_GB=900                       # some reserve, because usage is known only after some minutes
+```
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `SF_CLOUDFLARE_TURN_KEY_ID` | none | id of the TURN key. Switches this on |
+| `SF_CLOUDFLARE_TURN_TOKEN`, `…_FILE` | none | its API token. **Secret** |
+| `SF_CLOUDFLARE_MONTHLY_GB` | none | when so much is used in a calendar month (UTC), access is withdrawn until the next month. **Must be set.** `0`: no limit, you pay whatever is used |
+| `SF_CLOUDFLARE_ACCOUNT_ID` | none | needed with a monthly limit |
+| `SF_CLOUDFLARE_ANALYTICS_TOKEN`, `…_FILE` | none | needed with a monthly limit. **Secret** |
+| `SF_CLOUDFLARE_ALWAYS` | `false` | `false`: phones get it only while the own relay gives them nothing. `true`: always both, and the phones choose |
+| `SF_CLOUDFLARE_OPEN` | `false` | `false`: only phones with a key from `SF_RELAY_KEYS`. `true`: everybody |
+| `SF_CLOUDFLARE_VIDEO_KBIT` | `1000` | picture size for phones without a key. `0`: only sound. The app keeps to it, but nobody enforces it |
+
+**Think twice before `SF_CLOUDFLARE_OPEN=true`.** Unlike the own relay, Cloudflare's reaches any address on the internet, and neither speed nor use is limited for each phone.
+Somebody could take the access data from the app and use it for something else, at your cost, until the monthly amount is used up. With relay keys only people you know can do that.
+
+- The limit is checked every 5 minutes. Cloudflare reports usage with some delay, so a little more than the limit can be used. Everything that uses this TURN key counts,
+  so do not share the key with other services.
+- If the usage cannot be read for 6 hours, access is withdrawn as well.
+- After a restart the server can no longer withdraw access that it gave out before. That expires by itself within 24 hours.
+- It is enough if one of the two phones gets this relay.
+- Metrics: `schlummerfunk_cloudflare_available`, `schlummerfunk_cloudflare_month_bytes`, `schlummerfunk_cloudflare_errors_total`.
+
+## The page for browsers
+
+`https://<your server>/watch` shows a code, which the baby phone scans under *Add a browser or TV*. From then on this browser can watch and listen, but do nothing else.
+It never rings. Sound, picture and keys are end-to-end encrypted between baby phone and browser, as with a parent phone.
+
+There is one difference: **the page itself comes from your server.** Whoever controls the server, or a proxy that terminates TLS (also Cloudflare), could deliver a changed page that
+passes on what it sees. The apps do not have this weakness. If you do not want to offer it, set `SF_WATCH_PAGE=false`.
+
 ## Several servers
 
 Two or three independent servers protect against the failure of one, best at different providers or places. They do not talk to each other.
@@ -293,6 +346,9 @@ curl -fsS https://$H/healthz
 # 2. WebSocket upgrade: the first line must be "HTTP/1.1 101 Switching Protocols"
 curl -sS -i -N --http1.1 --max-time 3 -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
      -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: c2NobHVtbWVyZnVuazEyMw==' https://$H/v1/ws | head -1
+
+# 2b. Page for browsers: prints 200 (with SF_WATCH_PAGE=false: 404)
+curl -sS -o /dev/null -w '%{http_code}\n' https://$H/watch/
 
 # 3. STUN: must print the public address of the machine where you run it,
 #    not an address of the proxy, the container or the NAT.

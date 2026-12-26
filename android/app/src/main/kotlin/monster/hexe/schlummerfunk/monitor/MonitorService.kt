@@ -70,7 +70,7 @@ class MonitorService : Service(), Signaling.Listener {
     private lateinit var notifier: Notifier
     private val listeners = object : RemoteCallbackList<IMonitorListener>() {
         override fun onCallbackDied(callback: IMonitorListener) { // the user interface has crashed
-            if (registeredCallbackCount == 0) scope.launch { (monitor as? ParentMonitor)?.nobodyWatches() }
+            if (registeredCallbackCount == 0) scope.launch { (monitor as? ParentMonitor)?.nobodyWatches(); visible = false }
         }
     }
 
@@ -83,6 +83,10 @@ class MonitorService : Service(), Signaling.Listener {
     private var pairingError: PairingState? = null
     private var networksOn = false
     private var relayKeyRejected = false
+    /** The user interface is on the screen. */
+    private var visible = false
+        set(value) { field = value; (monitor as? BabyMonitor)?.visible = value }
+    private lateinit var home: SmartHome
     private var dirty = true
     private var lastJson = ""
     private var lastStatus = ""
@@ -100,6 +104,7 @@ class MonitorService : Service(), Signaling.Listener {
         log = EventLog(this)
         notifier = Notifier(this, scope, log)
         blobs = blobs(this)
+        home = SmartHome(scope, store) { dirty = true }
         // Left over from a crash. But then the child still sleeps next to the baby phone, so that waits until somebody opens the app.
         if (!store.data.running || store.data.role != Role.BABY) Quiet(this, store).off()
         MediaVolume(this, store).restore()
@@ -199,6 +204,7 @@ class MonitorService : Service(), Signaling.Listener {
         val m = if (role == Role.BABY) BabyMonitor(this, scope, store, s, networks, log, blobs, notifier) { dirty = true }
             else ParentMonitor(this, scope, store, s, log, blobs, notifier, resumed) { dirty = true }
         monitor = m
+        (m as? BabyMonitor)?.visible = visible
         log.add(LogKind.STARTED)
         m.start()
         addPairs()
@@ -215,6 +221,7 @@ class MonitorService : Service(), Signaling.Listener {
         store.update { it.copy(running = false) }
         bootMarker(this).edit().clear().commit()
         log.add(LogKind.STOPPED)
+        home.update(null)
         watchdog.off()
         awake.off()
         discovery.stopSearching()
@@ -300,7 +307,11 @@ class MonitorService : Service(), Signaling.Listener {
             } else discovery.stopSearching()
             if (parent != null && ticks % 120 == 0) rememberAddresses()
         }
+        if (signalingRole == Role.BABY && ticks % 8 == 0) signaling?.lanPort?.let { port ->
+            discovery.beFound(port, pairing != null || (monitor as? BabyMonitor)?.somebodyMissing == true)
+        }
         if (ticks % 120 == 0) store.retry()
+        home.update(if (monitor != null) state() else null)
         if (monitor != null) updateStatus()
     }
 
@@ -345,10 +356,11 @@ class MonitorService : Service(), Signaling.Listener {
                 monitor?.onSettings(store.data.settings)
             }
             Command.CreateInvite -> pair(Role.BABY) { s ->
-                Pairing.asBaby(s, store.data.settings, LanAddress.own(), s.lanPort ?: 0, MAX_PAIRS - store.data.pairs.count { it.role == Role.BABY }, ::onPaired)
+                Pairing.asBaby(s, store.data.settings, LanAddress.own(), s.lanPort ?: 0, MAX_PAIRS - store.data.pairs.count { it.role == Role.BABY && !it.viewer }, ::onPaired)
             }
             is Command.JoinInvite -> {
-                val invite = Invite.decode(command.code)
+                val viewer = store.data.role == Role.BABY // a browser shows its code to the baby phone
+                val invite = if (viewer) Invite.decode(command.code, Invite.WATCH) else Invite.decode(command.code)
                 val problem = when {
                     invite == null -> PairingPhase.INVALID
                     invite.pk.isEmpty() -> PairingPhase.OUTDATED
@@ -358,7 +370,8 @@ class MonitorService : Service(), Signaling.Listener {
                 if (problem != null) {
                     endPairing()
                     pairingError = PairingState(problem)
-                } else pair(Role.PARENT) { s -> Pairing.asParent(s, store.data.settings, invite!!, ::onPaired) }
+                } else if (viewer) pair(Role.BABY, viewer = true) { s -> Pairing.asBabyForViewer(s, store.data.settings, invite!!, ::onPaired) }
+                else pair(Role.PARENT) { s -> Pairing.asParent(s, store.data.settings, invite!!, ::onPaired) }
             }
             is Command.AnswerPairing -> pairing?.answer(command.accept)
             Command.EndPairing -> endPairing()
@@ -386,6 +399,10 @@ class MonitorService : Service(), Signaling.Listener {
             }
             is Command.TestReach -> notifier.send(store.data.settings.reach, getString(R.string.reach_test_text, store.data.settings.deviceName), 0, command.channel,
                 quietly = store.data.role == Role.BABY) { dirty = true }
+            is Command.Pause -> parent?.pause(command.id, command.on)
+            is Command.Light -> parent?.light(command.id, command.percent, command.minutes)
+            is Command.Visible -> visible = command.on
+            Command.TestHome -> home.test()
             is Command.TestAlarm -> parent?.testAlarm(command.on) ?: testAlarm(command.on)
         }
     }
@@ -401,10 +418,10 @@ class MonitorService : Service(), Signaling.Listener {
         scope.launch { delay(5000); player.stop() }
     }
 
-    private fun pair(role: Role, create: (Signaling) -> Pairing) {
+    private fun pair(role: Role, viewer: Boolean = false, create: (Signaling) -> Pairing) {
         endPairing()
         if (monitor != null && signalingRole != role) return
-        if (store.data.pairs.count { it.role == role } >= MAX_PAIRS) {
+        if (store.data.pairs.count { it.role == role && it.viewer == viewer } >= if (viewer) MAX_VIEWERS else MAX_PAIRS) {
             pairingError = PairingState(PairingPhase.FULL)
             return
         }
@@ -480,8 +497,8 @@ class MonitorService : Service(), Signaling.Listener {
         val own = d.pairs.filter { it.role == d.role && it.server.isNotEmpty() }
         val base = UiState(
             loaded = true, role = d.role, running = monitor != null, settings = d.settings,
-            pairs = d.pairs.map { PairInfo(it.id, it.name, it.role, it.server, it.relayKey.isNotEmpty(), it.want, it.symbol, it.photo) },
-            reached = notifier.results,
+            pairs = d.pairs.map { PairInfo(it.id, it.name, it.role, it.server, it.relayKey.isNotEmpty(), it.want, it.symbol, it.photo, it.viewer) },
+            reached = notifier.results, homeBroker = home.broker, homeWebhook = home.webhook,
             pairing = pairing?.state ?: pairingError, relayKeyRejected = relayKeyRejected && own.none { s?.keyAccepted(it.id) == true },
             serverConnected = if (s != null && monitor != null) own
                 .takeIf { it.isNotEmpty() }?.all { s.serverConnected(it.id) } else null,
@@ -553,8 +570,8 @@ class MonitorService : Service(), Signaling.Listener {
             when {
                 !state.micOk -> getString(R.string.status_mic_failed)
                 state.alone -> getString(R.string.status_baby_alone)
-                state.listeners.isEmpty() -> getString(R.string.status_baby_waiting)
-                else -> getString(R.string.status_baby_listening, state.listeners.joinToString { it.name })
+                state.listeners.none { !it.viewer } -> getString(R.string.status_baby_waiting)
+                else -> getString(R.string.status_baby_listening, state.listeners.filter { !it.viewer }.joinToString { it.name })
             }
         } else when {
             state.babies.isEmpty() -> getString(R.string.status_no_pairs)
@@ -602,6 +619,8 @@ class MonitorService : Service(), Signaling.Listener {
         private const val ACTION_RESUME = "resume"
         private const val EXTRA_WATCHDOG = "watchdog"
         const val MAX_PAIRS = 4
+        /** Every picture is encoded separately. */
+        const val MAX_VIEWERS = 2
         const val MAX_SOUND = 300_000_000L
         const val MAX_SOUNDS = 30
         const val MAX_PHOTO = 300_000L
