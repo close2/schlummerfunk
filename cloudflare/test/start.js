@@ -48,7 +48,11 @@ export async function fakeCloudflare() {
       reply(201, { iceServers: [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.cloudflare.com:53'] }, {
         urls: ['turn:turn.cloudflare.com:3478?transport=udp', 'turn:turn.cloudflare.com:53?transport=udp', 'turn:turn.cloudflare.com:3478?transport=tcp',
           'turns:turn.cloudflare.com:443?transport=tcp'], username: `user${fake.made}`, credential: 'pass' }] });
-    } else if (revoke && auth === 'Bearer turn-token') { fake.revoked.push(revoke[1]); reply(204); }
+    } else if (revoke && auth === 'Bearer turn-token') {
+      if (fake.revokeStatus && fake.revokeStatus !== 204) return reply(fake.revokeStatus);
+      fake.revoked.push(revoke[1]);
+      reply(204);
+    }
     else if (req.url === '/graphql' && auth === 'Bearer analytics-token') {
       const accounts = groups => reply(200, { errors: null, data: { viewer: { accounts: [{ callsTurnUsageAdaptiveGroups: groups }] } } });
       if (input.query.includes('customIdentifier')) return accounts(Object.entries(fake.today).map(([customIdentifier, [egressBytes, ingressBytes]]) =>

@@ -22,10 +22,16 @@ export class Hub extends DurableObject {
     this.connectionBuckets = new WeakMap();
     this.addressBuckets = new Map();
     this.guessBuckets = new Map();
+    for (const [ip, tokens, at] of ctx.storage.kv.get('guesses') ?? []) {
+      const b = Object.assign(new Bucket(GUESS_BURST), { tokens, at });
+      if (b.level(GUESSES_PER_SECOND) < b.burst) this.guessBuckets.set(ip, b);
+    }
     for (const ws of ctx.getWebSockets()) { // after a sleep
       const c = ws.deserializeAttachment();
       if (!c || ws.readyState !== WebSocket.OPEN) continue;
       this.clients.set(ws, c);
+      this.connectionBuckets.set(ws, Object.assign(new Bucket(this.config.MESSAGE_BURST), {
+        tokens: c.tokens ?? this.config.MESSAGE_BURST, at: c.tokensAt ?? Date.now() }));
       for (const [topic, role] of Object.entries(c.topics)) this.#slots(topic)[role] = ws;
     }
   }
@@ -40,7 +46,8 @@ export class Hub extends DurableObject {
 
     const { 0: phone, 1: ws } = new WebSocketPair();
     this.ctx.acceptWebSocket(ws);
-    this.clients.set(ws, { ip, topics: {}, heard: Date.now(), wrongKeys: 0, asked: false, keyed: false, relay: false, video: 0 });
+    const now = Date.now();
+    this.clients.set(ws, { ip, topics: {}, heard: now, tokens: this.config.MESSAGE_BURST, tokensAt: now, wrongKeys: 0, asked: false, keyed: false, relay: false, video: 0 });
     this.#save(ws);
     if (await this.ctx.storage.getAlarm() === null) await this.ctx.storage.setAlarm(Date.now() + this.tick);
     this.#send(ws, { t: 'welcome', v: 1, others: this.config.OTHER_SERVERS.length ? this.config.OTHER_SERVERS : undefined });
@@ -51,10 +58,13 @@ export class Hub extends DurableObject {
     const c = this.clients.get(ws);
     if (!c) return;
     const { MESSAGE_BURST, MESSAGES_PER_SECOND, MESSAGE_BURST_PER_IP, MESSAGES_PER_SECOND_PER_IP } = this.config;
-    if (!bucket(this.connectionBuckets, ws, MESSAGE_BURST).take(MESSAGES_PER_SECOND) ||
+    const connBucket = bucket(this.connectionBuckets, ws, MESSAGE_BURST);
+    if (!connBucket.take(MESSAGES_PER_SECOND) ||
       !bucket(this.addressBuckets, c.ip, MESSAGE_BURST_PER_IP).take(MESSAGES_PER_SECOND_PER_IP)) return this.#end(ws, 1008, 'rate-limited');
     if (data.length > MAX_MESSAGE || data.byteLength > MAX_MESSAGE) return this.#end(ws, 1009, 'too big');
     c.heard = Date.now();
+    c.tokens = connBucket.tokens;
+    c.tokensAt = connBucket.at;
     this.#save(ws);
 
     let m;
@@ -88,8 +98,9 @@ export class Hub extends DurableObject {
       for (const [ws, c] of [...this.clients]) if (c.heard < limit) this.#end(ws, 1001, 'idle');
       for (const [ip, b] of this.addressBuckets) if (b.level(this.config.MESSAGES_PER_SECOND_PER_IP) >= b.burst) this.addressBuckets.delete(ip);
       for (const [ip, b] of this.guessBuckets) if (b.level(GUESSES_PER_SECOND) >= b.burst) this.guessBuckets.delete(ip);
+      this.#saveGuesses();
       if (this.config.relay) {
-        await this.relay.step([...this.clients.values()].filter(c => c.asked && (c.keyed || this.config.RELAY_OPEN)).map(c => c.holder));
+        await this.relay.step(this.#activeHolders());
         this.#announce();
       }
     } finally {
@@ -138,20 +149,36 @@ export class Hub extends DurableObject {
     if (other) this.#send(other, { t: 'msg', topic, data });
   }
 
+  #activeHolders(...extra) {
+    return [...new Set([...extra, ...[...this.clients.values()].filter(c => c.asked && (c.keyed || this.config.RELAY_OPEN)).map(c => c.holder).filter(Boolean)])];
+  }
+
+  #saveGuesses() {
+    for (const [ip, b] of this.guessBuckets) if (b.level(GUESSES_PER_SECOND) >= b.burst) this.guessBuckets.delete(ip);
+    while (this.guessBuckets.size > 10000) this.guessBuckets.delete(this.guessBuckets.keys().next().value);
+    if (this.guessBuckets.size) this.ctx.storage.kv.put('guesses', [...this.guessBuckets].map(([ip, b]) => [ip, b.tokens, b.at]));
+    else this.ctx.storage.kv.delete('guesses');
+  }
+
   /** Answers a phone that asks for the relay. */
   async #ice(ws, c, key) {
     let code, keyed = false;
     if (key && this.config.relay) {
       keyed = await this.#keyFits(key);
-      if (!keyed) code = bucket(this.guessBuckets, c.ip, 10).take(GUESSES_PER_SECOND) ? 'bad-relay-key' : 'rate-limited';
+      if (!keyed) {
+        code = bucket(this.guessBuckets, c.ip, GUESS_BURST).take(GUESSES_PER_SECOND) ? 'bad-relay-key' : 'rate-limited';
+        this.#saveGuesses();
+      }
     }
     const holder = keyed ? OWNERS : await this.relay.holder(c.ip);
     if ((keyed || this.config.RELAY_OPEN) && this.config.relay && !this.relay.fresh(holder)) {
       let timer;
-      const ready = this.relay.step([holder]);
+      const scheduleBacklog = async () => { if (this.relay.backlog) await this.ctx.storage.setAlarm(Date.now() + 1000); };
+      const ready = this.relay.step(this.#activeHolders(holder));
       const late = await Promise.race([ready, new Promise(r => { timer = setTimeout(r, ICE_PATIENCE, true); })]);
       clearTimeout(timer);
-      if (late) this.ctx.waitUntil(ready.then(() => this.#announce()));
+      if (late) this.ctx.waitUntil(ready.then(async () => { this.#announce(); await scheduleBacklog(); }));
+      else await scheduleBacklog();
     }
     if (!this.clients.has(ws)) return;
     c.asked = true;
@@ -224,6 +251,7 @@ export class Hub extends DurableObject {
   }
 }
 
+const GUESS_BURST = 10;
 const GUESSES_PER_SECOND = 1 / 30;
 
 /** Token bucket. */

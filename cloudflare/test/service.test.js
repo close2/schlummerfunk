@@ -174,3 +174,18 @@ test('web', async t => {
   const wrong = await service(t, { RELAY_OPEN: 'yes' });
   assert.equal((await fetch(wrong.url + '/healthz')).status, 500);
 });
+
+test('wrong-key rate limit survives hibernation', async t => {
+  const fake = await fakeCloudflare();
+  t.after(fake.stop);
+  const s = await service(t, { ...RELAY, ...fake.settings }), p = await s.phone();
+  for (let i = 0; i < 10; i++) {
+    p.send({ t: 'ice', relayKey: 'wrong' });
+    assert.equal((await p.want('ice')).relay, false);
+    assert.equal((await p.want('error')).code, 'bad-relay-key');
+  }
+  await wait(12_000); // Durable Object hibernates after ~10 quiet seconds
+  p.send({ t: 'ice', relayKey: 'wrong' });
+  assert.equal((await p.want('ice')).relay, false);
+  assert.equal((await p.want('error')).code, 'rate-limited');
+});

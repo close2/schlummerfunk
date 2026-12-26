@@ -173,3 +173,77 @@ test('no limits at all need no usage', async t => {
   await s.after(0, s.home);
   assert.equal(s.relay.video(s.home), 1000);
 });
+
+test('failing revocations back off without looping or starving owners, and 404 or key rotation forgets credentials', async t => {
+  const s = await setup(t, { RELAY_OPEN: 'true' });
+  const open = await Promise.all(Array.from({ length: 45 }, (_, i) => s.relay.holder(`192.0.2.${i}`)));
+  await s.after(0, 'key', ...open);
+  while (s.relay.backlog) await s.after(1000, 'key', ...open);
+  assert.equal(s.fake.made, 46);
+
+  s.fake.used = 700 * GB;
+  s.fake.revokeStatus = 502;
+  await s.after(5 * MINUTE, 'key', ...open);
+  assert.equal(s.relay.backlog, true);
+  await s.after(1000, 'key', ...open);
+  assert.equal(s.relay.backlog, false, 'failing revocations must back off instead of looping at 1 Hz');
+  assert.ok(s.relay.server('key'), 'owners keep working while open revocations fail');
+
+  s.fake.revokeStatus = 404;
+  await s.after(MINUTE, 'key');
+  while (s.relay.backlog) await s.after(1000, 'key');
+  assert.equal(s.relay.server(open[0]), undefined);
+  assert.ok(s.relay.server('key'));
+  assert.equal(s.relay.active, true);
+
+  s.fake.used = 900 * GB;
+  await s.after(5 * MINUTE);
+  assert.equal(s.relay.active, false, '404 on revoke forgets the credential');
+
+  const rotated = await setup(t);
+  await rotated.after(0, 'key');
+  assert.ok(rotated.relay.server('key'));
+  rotated.relay.config.TURN_KEY_ID = 'new-key-id';
+  await rotated.after(MINUTE);
+  assert.equal(rotated.relay.active, false, 'old keyId credentials are discarded');
+});
+
+test('concurrent step calls share one subrequest budget', async t => {
+  const s = await setup(t, { RELAY_OPEN: 'true' });
+  const all = await Promise.all(Array.from({ length: 60 }, (_, i) => s.relay.holder(`198.51.100.${i}`)));
+  await Promise.all(all.map(h => s.relay.step([h])));
+  assert.ok(s.fake.made <= 38, `issued ${s.fake.made} in one coalesced batch (+2 usage queries)`);
+  assert.equal(s.relay.backlog, true);
+  await s.after(1000, ...all);
+  assert.equal(s.fake.made, 60);
+  assert.equal(s.relay.backlog, false);
+});
+
+test('daily global open-relay cap spreads the monthly quota, and idle holders are evicted at the cap', async t => {
+  const s = await setup(t, { RELAY_OPEN: 'true' });
+  const other = await s.relay.holder('192.0.2.8');
+  await s.after(0, 'key', s.home, other);
+  // 2026-12-25 has 7 days left -> daily share of 700 GB is 100 GB.
+  const big = await Promise.all(Array.from({ length: 8 }, (_, i) => s.relay.holder(`198.51.100.${i}`)));
+  s.fake.today = Object.fromEntries(big.map(h => [h, [25 * GB, 0]])); // 200 GB = 2x share
+  await s.after(5 * MINUTE, 'key', s.home, other);
+  assert.equal(s.relay.video(s.home), 0, 'sound only at 2x daily share');
+  assert.ok(s.relay.server(s.home));
+  s.fake.today = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`a${i.toString(16).padStart(24, '0')}`, [25 * GB, 0]])); // 500 GB = 5x share
+  await s.after(5 * MINUTE, 'key', s.home, other);
+  assert.equal(s.relay.server(s.home), undefined, 'paused at 5x daily share');
+  assert.ok(s.relay.server('key'), 'owners unaffected by open daily cap');
+  s.fake.today = {};
+  s.time = Date.UTC(2026, 11, 26, 0, 1);
+  await s.after(0, 'key', s.home);
+  assert.equal(s.relay.video(s.home), 1000, 'recovers next UTC day');
+
+  const cap = await setup(t, { RELAY_OPEN: 'true', RELAY_MAX_ADDRESSES: '2' });
+  const h1 = await cap.relay.holder('192.0.2.1'), h2 = await cap.relay.holder('192.0.2.2'), h3 = await cap.relay.holder('192.0.2.3');
+  await cap.after(0, h1, h2);
+  await cap.after(MINUTE, h3); // h1 and h2 are disconnected, so h1 is evicted
+  assert.deepEqual(cap.fake.revoked, ['user1']);
+  assert.equal(cap.relay.server(h1), undefined);
+  assert.ok(cap.relay.server(h2));
+  assert.ok(cap.relay.server(h3));
+});
