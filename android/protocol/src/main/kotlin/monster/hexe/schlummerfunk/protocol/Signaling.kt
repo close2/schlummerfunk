@@ -32,6 +32,7 @@ class Signaling(
         val filter = SignalFilter()
         val clients = HashMap<InetSocketAddress, LanClient>()
         var online = false
+        var urgent = false
     }
 
     private companion object {
@@ -97,8 +98,23 @@ class Signaling(
 
     private fun joinServer(peer: Peer) = urls(peer).forEach { url ->
         servers.getOrPut(ServerId(url, peer.relayKey)) { ServerClient(scope, url, peer.relayKey, this).also { it.start() } }
-            .join(peer.keys.serverTopic, role)
+            .also(::updateUrgent).join(peer.keys.serverTopic, role)
     }
+
+    /** The other phone is missing: find out quickly whether the servers still answer. */
+    fun setUrgent(id: String, on: Boolean) {
+        val peer = peers[id] ?: return
+        if (peer.urgent == on) return
+        peer.urgent = on
+        clients(peer).forEach(::updateUrgent)
+    }
+
+    private fun updateUrgent(client: ServerClient) {
+        client.urgent = peers.values.any { it.urgent && client in clients(it) }
+    }
+
+    /** A server has answered just now, so this phone is online. */
+    fun serverAnswers(id: String): Boolean = clients(id).any { it.heardWithin(Fault.RECENT_MS) }
 
     override fun onOtherServers(client: ServerClient, urls: List<String>) {
         // Only the server that the user has chosen may name others: they get the relay key, too.
@@ -115,6 +131,7 @@ class Signaling(
 
     fun remove(id: String) {
         val peer = peers.remove(id) ?: return
+        clients(peer).forEach(::updateUrgent)
         lanKeys = peers.values.associate { it.keys.lanTopic to (it.id to it.keys) }
         lanServer?.disconnect(peer.keys.lanTopic)
         peer.clients.values.toList().forEach { it.close() }
@@ -186,10 +203,12 @@ class Signaling(
 
     fun send(id: String, signal: Signal) {
         val peer = peers[id] ?: return
-        clients(id).filter { it.connected }.forEach { it.send(peer.keys.serverTopic, peer.keys.seal(signal, role, peer.keys.serverTopic)) }
+        val late = signal.k != Signal.SOUND
+        clients(id).filter { it.connected }.forEach { it.send(peer.keys.serverTopic, peer.keys.seal(signal, role, peer.keys.serverTopic), late) }
         val lan = peer.keys.lanTopic
-        if (role == Role.BABY) lanServer?.send(lan, peer.keys.seal(signal, role, lan))
-        else if (peer.clients.isNotEmpty()) peer.keys.seal(signal, role, lan).let { data -> peer.clients.values.forEach { it.send(data) } }
+        if (role == Role.BABY) lanServer?.send(lan, peer.keys.seal(signal, role, lan), late)
+        // An older baby phone does not know this question, and its silence does not mean that the connection is dead.
+        else if (peer.clients.isNotEmpty()) peer.keys.seal(signal, role, lan).let { data -> peer.clients.values.forEach { it.send(data, signal.k != Signal.ASK) } }
     }
 
     private fun clients(peer: Peer) = urls(peer).mapNotNull { servers[ServerId(it, peer.relayKey)] }
@@ -213,7 +232,8 @@ class Signaling(
 
     private fun deliver(id: String, signal: Signal) {
         val peer = peers[id] ?: return
-        if (peer.filter.isNew(signal)) listener.onSignal(id, signal)
+        // The emergency path counts by itself, and would push everything else out of this memory.
+        if (signal.k == Signal.ASK || signal.k == Signal.SOUND || peer.filter.isNew(signal)) listener.onSignal(id, signal)
     }
 
     private fun byServerTopic(client: ServerClient, topic: String) =

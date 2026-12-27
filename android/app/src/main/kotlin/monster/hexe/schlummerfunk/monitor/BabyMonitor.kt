@@ -18,6 +18,7 @@ import monster.hexe.schlummerfunk.connection.CameraConfig
 import monster.hexe.schlummerfunk.connection.Rtc
 import monster.hexe.schlummerfunk.connection.Session
 import monster.hexe.schlummerfunk.protocol.AlarmReason
+import monster.hexe.schlummerfunk.protocol.BackupSender
 import monster.hexe.schlummerfunk.protocol.BatteryWatch
 import monster.hexe.schlummerfunk.protocol.Blobs
 import monster.hexe.schlummerfunk.protocol.Crypto
@@ -128,7 +129,13 @@ class BabyMonitor(
      *  the request alone could be an old one that somebody has recorded. */
     private val candidates = HashMap<String, Listener>()
     /** A browser may watch, but does not replace a parent phone: it never rings. */
-    private val parentConnected get() = sessions.values.any { !it.pair.viewer && it.session.connected }
+    private val parentConnected get() = served.isNotEmpty() || sessions.values.any { !it.pair.viewer && it.session.connected }
+    /** Parent phones that WebRTC does not reach get the sound through the server or the local network. */
+    private val backups = HashMap<String, BackupSender>()
+    private var served = emptySet<String>()
+    @Volatile private var encoder: BackupEncoder? = null
+    /** The last second. */
+    private val recentLevels = ArrayDeque<Live>()
     /** Parents choose the camera, also for browsers. */
     private var chosen = Want()
     private var rtc: Rtc? = null
@@ -174,12 +181,18 @@ class BabyMonitor(
     private fun build() {
         mic.reset()
         val r = Rtc(context, Role.BABY, onPlayed = { pcm, rate, channels -> played.onSamples(pcm, rate, channels) }) { pcm, rate, channels ->
-            mic.onSamples(pcm, rate, channels)
-            recognizer.window.onSamples(pcm, rate, channels)
+            heard(pcm, rate, channels, false)
         }
         rtc = r
         audioSource = r.factory.createAudioSource(Rtc.babyAudioConstraints())
         audioTrack = r.factory.createAudioTrack("sound", audioSource)
+    }
+
+    /** On an audio thread. */
+    private fun heard(pcm: ByteArray, rate: Int, channels: Int, own: Boolean) {
+        mic.onSamples(pcm, rate, channels)
+        recognizer.window.onSamples(pcm, rate, channels)
+        encoder?.onSamples(pcm, rate, channels, own)
     }
 
     private fun tearDown() {
@@ -199,6 +212,8 @@ class BabyMonitor(
         sound.stop()
         ownMicrophone?.stop()
         ownMicrophone = null
+        encoder?.stop()
+        encoder = null
         recognizer.close()
         val m = mapper
         router.execute { m?.closeAll() }
@@ -247,6 +262,7 @@ class BabyMonitor(
 
     override fun onSignal(id: String, signal: Signal) {
         val pair = store.data.pairs.find { it.id == id } ?: return
+        if (signal.k == Signal.ASK) return onAsk(pair, signal)
         val current = candidates[id]?.takeIf { it.session.peerSid == signal.sid } ?: sessions[id]
         if (signal.k == Signal.HELLO) {
             val r = rtc ?: return
@@ -277,6 +293,48 @@ class BabyMonitor(
         current.session.onSignal(signal)
     }
 
+    private fun onAsk(pair: StoredPair, signal: Signal) {
+        if (pair.viewer || !signal.compatible) return
+        val now = SystemClock.elapsedRealtime()
+        val sender = backups.getOrPut(pair.id) { BackupSender() }
+        when (sender.onAsk(now, signal)) {
+            BackupSender.Reply.NONE -> {}
+            BackupSender.Reply.GREETING -> signaling.send(pair.id, sender.greeting(signal))
+            BackupSender.Reply.SOUND -> checkBackups(now)
+        }
+    }
+
+    private fun checkBackups(now: Long) {
+        val new = backups.filterValues { it.active(now) }.keys.toSet()
+        if (new == served) return
+        fun name(id: String) = store.data.pairs.find { it.id == id }?.name.orEmpty()
+        (new - served).forEach { log.add(LogKind.LISTENING, name(it)) }
+        (served - new).forEach { log.add(LogKind.LEFT, name(it)) }
+        Diag.log("emergency path for ${new.size} phones")
+        served = new
+        if (new.isEmpty()) {
+            encoder?.stop()
+            encoder = null
+        } else if (encoder == null) {
+            recentLevels.clear()
+            encoder = BackupEncoder()
+        }
+        changed()
+    }
+
+    /** Once per second: what has happened since the last time. */
+    private fun sendBackups(now: Long) {
+        checkBackups(now)
+        if (served.isEmpty()) return
+        val live = listOf(heartbeat(mic.status())) + recentLevels
+        recentLevels.clear()
+        val opus = encoder?.take()
+        for (id in served) backups[id]?.let { signaling.send(id, it.sound(live, opus)) }
+    }
+
+    private fun heartbeat(status: MicMeter.Status) = Live(Live.HEARTBEAT, beat, power.percent, power.charging, power.hot,
+        mic = if (micWasOk) "ok" else status.name.lowercase(), video = cameraConfig != null, sound = sound.on, lit = light, vis = visible)
+
     override fun onReachable(id: String) {} // the parent phone starts
 
     override fun onNetworkChange(now: Long) {
@@ -292,6 +350,8 @@ class BabyMonitor(
     }
 
     override fun onPairsChanged() {
+        backups.keys.retainAll { id -> store.data.pairs.any { it.id == id } }
+        checkBackups(SystemClock.elapsedRealtime())
         sessions.keys.filter { id -> store.data.pairs.none { it.id == id } }.forEach {
             dropCandidate(it)
             drop(it, "removed")
@@ -314,8 +374,7 @@ class BabyMonitor(
                 changed()
             }
             limitVideo() // first, because it can switch off the camera
-            val message = Live(Live.HEARTBEAT, beat, power.percent, power.charging, power.hot,
-                mic = if (ok) "ok" else status.name.lowercase(), video = cameraConfig != null, sound = sound.on, lit = light, vis = visible)
+            val message = heartbeat(status)
             sessions.values.forEach { it.session.send(message.copy(lim = it.session.videoLimit)) }
             sessions.values.forEach { l -> l.session.stats { s -> l.relayUrl = s.relayUrl; if (l.route != s.route) { l.route = s.route; changed() } } }
             if (power.hot && cameraConfig != null) {
@@ -374,13 +433,11 @@ class BabyMonitor(
 
         val listen = reach.ready && !connected && (unpaired || now - parentSeen > 5_000)
         val recording = sessions.values.any { it.session.connected } // for a browser, and then we hear the same
-        if (listen && !recording && ownMicrophone == null) {
+        val wanted = listen || served.isNotEmpty()
+        if (wanted && !recording && ownMicrophone == null) {
             mic.reset()
-            ownMicrophone = OwnMicrophone { pcm, rate, channels ->
-                mic.onSamples(pcm, rate, channels)
-                recognizer.window.onSamples(pcm, rate, channels)
-            }
-        } else if (!listen || recording) {
+            ownMicrophone = OwnMicrophone { pcm, rate, channels -> heard(pcm, rate, channels, true) }
+        } else if (!wanted || recording) {
             ownMicrophone?.stop()
             ownMicrophone = null
         }
@@ -417,7 +474,7 @@ class BabyMonitor(
         val before = lastAudible
         if (level > AUDIBLE_DB) lastAudible = now
         // One more second after the last sound, so that the model hears all of it.
-        if (now - lastAudible < 1200 && (sessions.isNotEmpty() || alone && settings.filterOthers)) {
+        if (now - lastAudible < 1200 && (sessions.isNotEmpty() || served.isNotEmpty() || alone && settings.filterOthers)) {
             if (now - before > 2000) recognizer.quiet()
             if (++levels % 2 == 0) recognizer.listen()
         }
@@ -428,6 +485,8 @@ class BabyMonitor(
         noise.onLevel(now, level, threshold, above, counts, late = settings.filterOthers, baby = verdict?.kind?.human == true, patient = settings.quietLater)
         val message = Live(Live.LEVEL, db = level, snd = verdict?.kind?.id, oth = true.takeIf { verdict?.other == true }, flr = above)
         sessions.values.forEach { it.session.send(message) }
+        recentLevels.addLast(message)
+        if (recentLevels.size >= 4) sendBackups(now).also { recentLevels.clear() }
     }
 
     // The camera serves the wishes of all parent phones together.
@@ -651,7 +710,8 @@ class BabyMonitor(
     }
 
     override fun fill(state: UiState) = state.copy(
-        listeners = sessions.values.filter { it.session.connected }.map { ListenerState(it.pair.id, it.pair.name, it.route, it.watching, it.talking, it.pair.viewer) },
+        listeners = sessions.values.filter { it.session.connected }.map { ListenerState(it.pair.id, it.pair.name, it.route, it.watching, it.talking, it.pair.viewer) } +
+            store.data.pairs.filter { it.id in served && sessions[it.id]?.session?.connected != true }.map { ListenerState(it.id, it.name, Route.BACKUP, watching = false, talking = false) },
         micLevel = level.takeIf { ownMicrophone != null || sessions.values.any { it.session.connected } }, alone = alone,
         micOk = micWasOk, cameraOn = cameraConfig != null, soundOn = sound.on, hot = power.hot,
         light = light, noisy = noise.active, movedAt = movedAt, battery = power.percent, charging = power.charging,

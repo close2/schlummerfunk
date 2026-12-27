@@ -67,6 +67,7 @@ fun routeText(route: Route) = stringResource(when (route) {
     Route.LOCAL -> R.string.route_local
     Route.DIRECT -> R.string.route_direct
     Route.RELAY -> R.string.route_relay
+    Route.BACKUP -> R.string.route_backup
 })
 
 fun healthColor(health: LinkHealth) = when (health) {
@@ -120,8 +121,9 @@ fun ParentPhoneView(state: UiState, client: Client, requestMic: () -> Boolean) {
     val context = LocalContext.current
     if (state.problems.isNotEmpty()) Panel(if (state.problems.any { it.reason.urgent }) Color(0xFF4A1D22) else Color(0xFF3D321A)) {
         state.problems.forEach { p ->
-            val name = state.babies.find { it.id == p.source }?.name
-            Notice(R.drawable.ic_warning, (if (name != null) "$name: " else "") + stringResource(MonitorService.alarmText(p.reason)), if (p.reason.urgent) Bad else Warn)
+            val baby = state.babies.find { it.id == p.source }
+            val name = baby?.name
+            Notice(R.drawable.ic_warning, (if (name != null) "$name: " else "") + stringResource(MonitorService.alarmText(p.reason, baby?.fault)), if (p.reason.urgent) Bad else Warn)
             if (p.reason == AlarmReason.MUTED) FilledTonalButton({ raiseVolume(context) }) { Text(stringResource(R.string.louder)) }
             if (p.reason == AlarmReason.DISTURBED) FilledTonalButton({ open(context, android.content.Intent("android.settings.ZEN_MODE_SETTINGS")) }) { Text(stringResource(R.string.fix)) }
         }
@@ -139,6 +141,8 @@ private fun BabyCard(baby: BabyState, settings: Settings, want: Want, client: Cl
     var more by rememberSaveable(baby.id) { mutableStateOf(false) }
     fun set(new: Want) = client.send(Command.SetWant(baby.id, new))
     val connected = baby.health == LinkHealth.OK
+    /** Everything but sound needs more than the emergency path. */
+    val full = connected && baby.route != Route.BACKUP
     val color = if (baby.stopped) Warn else healthColor(baby.health)
     val threshold = NoiseGate.threshold(settings.sensitivity).takeIf { !baby.talking }
     var editing by rememberSaveable(baby.id) { mutableStateOf(false) }
@@ -157,8 +161,8 @@ private fun BabyCard(baby: BabyState, settings: Settings, want: Want, client: Cl
         LinkHealth.WARNING -> R.string.health_warning
         LinkHealth.LOST -> R.string.health_lost
     })
-    val limit = baby.videoLimit.takeIf { want.video && connected && baby.videoAllowed }
-    if (want.video && connected && baby.videoAllowed && limit != 0) {
+    val limit = baby.videoLimit.takeIf { want.video && full && baby.videoAllowed }
+    if (want.video && full && baby.videoAllowed && limit != 0) {
         val ratio = if (baby.videoWidth > 0 && baby.videoHeight > 0) baby.videoWidth.toFloat() / baby.videoHeight else 16f / 9
         // An old picture must not look like a quiet child.
         if (baby.pictureAge == 0) VideoView(client, baby.id, Modifier.fillMaxWidth().aspectRatio(ratio))
@@ -171,6 +175,7 @@ private fun BabyCard(baby: BabyState, settings: Settings, want: Want, client: Cl
             Symbol(if (baby.health == LinkHealth.LOST) R.drawable.ic_warning else R.drawable.ic_status, color, 36.dp)
             Text(status, Modifier.padding(top = 8.dp), color = color, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
             if (baby.secondsSilent > 5) Small(stringResource(R.string.silent_for, baby.secondsSilent))
+            MonitorService.faultText(baby.fault)?.let { if (baby.health != LinkHealth.WAITING) Small(stringResource(it), color) }
         }
     }
     Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(6.dp), Alignment.CenterHorizontally) {
@@ -178,6 +183,7 @@ private fun BabyCard(baby: BabyState, settings: Settings, want: Want, client: Cl
         LastNoise(baby)
     }
     if (limit != null && limit < 1000) Notice(R.drawable.ic_video, stringResource(if (limit == 0) R.string.video_paused else R.string.video_small), Warn)
+    if (connected && !full) Notice(R.drawable.ic_warning, stringResource(R.string.backup_text), Warn)
     if (baby.outdated) Notice(R.drawable.ic_warning, stringResource(R.string.outdated), Bad)
     if (connected && baby.loud) Notice(R.drawable.ic_warning, if (baby.gaps.isEmpty()) stringResource(R.string.baby_loud) else stringResource(R.string.baby_gaps, gapsText(LocalContext.current, baby.gaps)), Warn)
     if (connected && baby.alarmAt > System.currentTimeMillis()) Notice(R.drawable.ic_history, stringResource(R.string.baby_clock, clock(baby.alarmAt)), Warn)
@@ -188,19 +194,19 @@ private fun BabyCard(baby: BabyState, settings: Settings, want: Want, client: Cl
     } else if (connected && (settings.noiseAlert || settings.playback == Playback.ALERTS)) TextButton({ client.send(Command.Pause(baby.id, true)) }, Modifier.fillMaxWidth()) {
         Text(stringResource(R.string.pause))
     }
-    TalkButton(baby, connected, client, requestMic, Modifier.fillMaxWidth())
+    TalkButton(baby, full, client, requestMic, Modifier.fillMaxWidth())
     Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
         if (baby.videoAllowed) {
             val content: @Composable RowScope.() -> Unit = { Labelled(R.drawable.ic_video, stringResource(R.string.video)) }
             if (want.video) Button({ set(want.copy(video = false)) }, Modifier.weight(1f).heightIn(min = 48.dp), content = content)
-            else OutlinedButton({ set(want.copy(video = true)) }, Modifier.weight(1f).heightIn(min = 48.dp), enabled = connected, content = content)
+            else OutlinedButton({ set(want.copy(video = true)) }, Modifier.weight(1f).heightIn(min = 48.dp), enabled = full, content = content)
         }
         OutlinedButton({ more = !more }, Modifier.weight(1f).heightIn(min = 48.dp)) { Labelled(if (more) R.drawable.ic_less else R.drawable.ic_more, stringResource(R.string.more)) }
     }
     if (more) {
         if (baby.sounds.isNotEmpty()) Group(R.string.heard) { HeardList(baby) }
-        Group(R.string.sounds) { Sounds(baby, connected, client) }
-        if (baby.light != null) Group(R.string.light) { NightLight(baby, connected, client) }
+        Group(R.string.sounds) { Sounds(baby, full, client) }
+        if (baby.light != null) Group(R.string.light) { NightLight(baby, full, client) }
         Group(R.string.playback) { Sensitivity(settings, client) }
         Group(R.string.set_alarms) { AlarmTimes(settings, client) }
         Group(R.string.video) {

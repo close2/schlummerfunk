@@ -1,0 +1,166 @@
+import Foundation
+import XCTest
+@testable import SchlummerfunkProtocol
+
+final class BackupTests: XCTestCase {
+    private let asker = BackupAsker()
+    private let sender = BackupSender()
+    private let level = Live(k: Live.level, db: -50)
+
+    /** Until sound flows. Returns the time. */
+    private func connect(_ start: Int64) throws -> Int64 {
+        asker.start(start)
+        let first = try XCTUnwrap(asker.tick(start))
+        XCTAssertNil(first.to, "nobody is known yet")
+        XCTAssertEqual(.greeting, sender.onAsk(start + 100, first), "a request alone gets no sound")
+        XCTAssertFalse(sender.active(start + 100))
+        XCTAssertTrue(asker.accepts(start + 200, sender.greeting(first)))
+        let second = try XCTUnwrap(asker.tick(start + 200)) // at once
+        XCTAssertEqual(.sound, sender.onAsk(start + 300, second))
+        return start + 300
+    }
+
+    func testSoundFlowsAndEnds() throws {
+        var now = try connect(1000)
+        for _ in 0..<30 {
+            now += 1000
+            if let ask = asker.tick(now) { XCTAssertEqual(.sound, sender.onAsk(now, ask)) }
+            XCTAssertTrue(sender.active(now))
+            let s = sender.sound([level], Data([0, 1, 5]))
+            XCTAssertTrue(asker.accepts(now, s))
+            XCTAssertFalse(asker.accepts(now, s), "the copy through the LAN")
+        }
+        asker.stop()
+        XCTAssertNil(asker.tick(now + 5000))
+        XCTAssertFalse(sender.active(now + BackupSender.patience))
+        XCTAssertFalse(asker.accepts(now, sender.sound([], nil)), "late sound after the end")
+    }
+
+    func testOldSoundIsRefused() throws {
+        let now = try connect(1000)
+        let recorded = sender.sound([level], Data([0, 1, 5]))
+        XCTAssertFalse(asker.accepts(now + BackupAsker.freshMs + 200, recorded), "held back for too long")
+        XCTAssertTrue(asker.accepts(now + 5000, sender.sound([], nil)))
+        XCTAssertFalse(asker.accepts(now + 5000, recorded), "an older one after a newer one")
+        // The next night.
+        asker.stop()
+        _ = try connect(100_000)
+        XCTAssertFalse(asker.accepts(100_400, recorded))
+        var strange = sender.sound([], nil)
+        strange.re = nil
+        XCTAssertFalse(asker.accepts(100_400, strange), "without a request")
+        strange.re = 99
+        XCTAssertFalse(asker.accepts(100_400, strange), "answer to a request that never was")
+    }
+
+    func testRecordedRequestsSwitchNothingOn() throws {
+        let now = try connect(1000)
+        let ask = try XCTUnwrap(asker.tick(now + 2000))
+        XCTAssertEqual(.sound, sender.onAsk(now + 2000, ask))
+        XCTAssertEqual(BackupSender.Reply.none, sender.onAsk(now + 2100, ask), "twice")
+        let later = now + 2000 + BackupSender.patience + 1000
+        XCTAssertEqual(.greeting, sender.onAsk(later, ask), "only the id")
+        XCTAssertFalse(sender.active(later))
+        XCTAssertEqual(BackupSender.Reply.none, sender.onAsk(later + 10, ask), "not a flood of answers")
+    }
+
+    func testBabyPhoneStartsAgain() throws {
+        let now = try connect(1000)
+        let fresh = BackupSender()
+        let ask = try XCTUnwrap(asker.tick(now + 2000))
+        XCTAssertEqual(.greeting, fresh.onAsk(now + 2000, ask))
+        XCTAssertTrue(asker.accepts(now + 2100, fresh.greeting(ask)))
+        XCTAssertEqual(.sound, fresh.onAsk(now + 2200, try XCTUnwrap(asker.tick(now + 2200))))
+        XCTAssertTrue(asker.accepts(now + 2300, fresh.sound([level], nil)))
+    }
+
+    func testLevelsKeepTheirDistance() {
+        var last: Int64 = 0
+        var now: Int64 = 10_000
+        for i in 0..<20 {
+            now += i % 2 == 0 ? 1300 : 700 // the network is not even
+            for t in asker.levelTimes(now, count: 4) {
+                if last > 0 { XCTAssertEqual(250, t - last) }
+                last = t
+            }
+            XCTAssertLessThan(abs(now - last), 1000)
+        }
+        XCTAssertEqual(now + 60_000, asker.levelTimes(now + 60_000, count: 4).last, "a gap")
+    }
+
+    func testPackets() throws {
+        let all = (0..<50).map { i in Data((0...i).map { UInt8($0) }) }
+        XCTAssertEqual(all, OpusPackets.split(try XCTUnwrap(OpusPackets.join(all))))
+        XCTAssertNil(OpusPackets.join([]))
+        for bad in [[1], [0, 5, 1], [0, 0]] as [[UInt8]] { XCTAssertTrue(OpusPackets.split(Data(bad)).isEmpty) }
+        XCTAssertTrue(OpusPackets.decode("no base64!").isEmpty)
+        let large = try XCTUnwrap(OpusPackets.join(Array(repeating: Data(repeating: 1, count: 1275), count: 150)))
+        XCTAssertLessThanOrEqual(large.count, 36_000, "fits into a message")
+        let key = PairKeys(Data(repeating: 3, count: 32))
+        let sealed = key.seal(BackupSender().sound(Array(repeating: level, count: 20), large), sender: .baby, topic: key.lanTopic)
+        XCTAssertLessThan(Frame(t: "msg", topic: key.lanTopic, data: sealed).encode().utf8.count, 64 * 1024)
+        let opened = try XCTUnwrap(key.open(sealed, sender: .baby, topic: key.lanTopic))
+        XCTAssertEqual(large.base64EncodedString(), opened.opus)
+        XCTAssertEqual(20, opened.live?.count)
+    }
+
+    private func tone(_ rate: Int) -> [Float] { (0..<rate).map { Float(sin(2 * Double.pi * 440 * Double($0) / Double(rate)) * 0.3) } }
+
+    private func cut(_ samples: [Float], _ rate: Int) -> [[Float]] {
+        var frames: [[Float]] = []
+        let cutter = FrameCutter { frames.append($0) }
+        for at in stride(from: 0, to: samples.count, by: rate / 100) {
+            Array(samples[at..<min(samples.count, at + rate / 100)]).withUnsafeBufferPointer { cutter.onSamples($0, sampleRate: rate) }
+        }
+        return frames
+    }
+
+    private func crossings(_ s: [Float]) -> Int { zip(s, s.dropFirst()).filter { $0 < 0 && $1 >= 0 }.count }
+
+    func testFramesOfAnyRate() {
+        for rate in [48_000, 44_100, 16_000, 96_000] {
+            let frames = cut(tone(rate), rate)
+            XCTAssertTrue((49...50).contains(frames.count), "\(rate): \(frames.count)")
+            XCTAssertTrue(frames.allSatisfy { $0.count == OpusPackets.frame })
+            let all = frames.flatMap { $0 }
+            XCTAssertTrue((428...441).contains(crossings(all)), "\(rate): \(crossings(all)) Hz")
+            XCTAssertLessThan(zip(all, all.dropFirst()).map { abs($0 - $1) }.max() ?? 1, 0.02, "\(rate): no clicks")
+        }
+    }
+
+    #if canImport(AVFoundation)
+    /** With the codec of the system. */
+    func testOpusCodec() throws {
+        let encoder = try XCTUnwrap(OpusEncoder())
+        let decoder = try XCTUnwrap(OpusDecoder())
+        var packets: [Data] = []
+        for frame in cut(tone(48_000) + tone(48_000), 48_000) { packets += try XCTUnwrap(encoder.encode(frame)) }
+        XCTAssertGreaterThan(packets.count, 90)
+        let size = packets.map { $0.count }.reduce(0, +)
+        XCTAssertLessThan(size, 12_000, "about 24 kbit/s for two seconds")
+        // Through the same way as between two phones.
+        let arrived = OpusPackets.split(try XCTUnwrap(OpusPackets.join(packets)))
+        var heard: [Float] = []
+        for p in arrived { heard += try XCTUnwrap(decoder.decode(p)) }
+        XCTAssertGreaterThan(heard.count, 85_000)
+        let middle = Array(heard[30_000..<78_000])
+        XCTAssertTrue((430...450).contains(crossings(middle)), "\(crossings(middle)) Hz")
+        XCTAssertGreaterThan(middle.max() ?? 0, 0.15)
+        _ = decoder.decode(Data([0xff, 1, 2])) // nonsense from the network must not crash
+        XCTAssertNil(decoder.decode(Data()))
+    }
+    #endif
+
+    func testWhoseFault() {
+        XCTAssertEqual(.here, Fault.of(network: false, server: false, baby: false))
+        XCTAssertEqual(.there, Fault.of(network: true, server: true, baby: false))
+        XCTAssertEqual(.between, Fault.of(network: true, server: true, baby: true))
+        XCTAssertEqual(.unknown, Fault.of(network: true, server: false, baby: false), "the server may be down")
+    }
+
+    func testReconnectsAreSpread() {
+        let all = (0..<1000).map { _ in ServerClient.spread(ServerClient.longestPause) }
+        XCTAssertTrue(all.allSatisfy { (7_500...15_000).contains($0) })
+        XCTAssertGreaterThan(Set(all).count, 500)
+    }
+}

@@ -20,10 +20,20 @@ protocol Monitor: AnyObject {
     func fill(_ state: inout UiState)
 }
 
-func alarmText(_ reason: AlarmReason) -> String {
+/** Nil: nothing is known, and the usual text has to do. */
+func faultText(_ fault: Fault) -> String? {
+    switch fault {
+    case .here: return L("fault_here")
+    case .there: return L("fault_there")
+    case .between: return L("fault_between")
+    case .unknown: return nil
+    }
+}
+
+func alarmText(_ reason: AlarmReason, _ fault: Fault = .unknown) -> String {
     switch reason {
-    case .connection: return L("alarm_connection")
-    case .notConnected: return L("alarm_not_connected")
+    case .connection: return faultText(fault) ?? L("alarm_connection")
+    case .notConnected: return faultText(fault) ?? L("alarm_not_connected")
     case .stopped: return L("baby_stopped")
     case .microphone: return L("alarm_microphone")
     case .playback: return L("alarm_playback")
@@ -102,7 +112,13 @@ final class BabyMonitor: Monitor, SessionListener {
      *  the request alone could be an old one that somebody has recorded. */
     private var candidates: [String: Listener] = [:]
     /** A browser may watch, but does not replace a parent phone: it never rings. */
-    private var parentConnected: Bool { sessions.contains { !$0.pair.viewer && $0.session.connected } }
+    private var parentConnected: Bool { !served.isEmpty || sessions.contains { !$0.pair.viewer && $0.session.connected } }
+    /** Parent phones that WebRTC does not reach get the sound through the server or the local network. */
+    private var backups: [String: BackupSender] = [:]
+    private var served: Set<String> = []
+    private let encoder = BackupEncoder()
+    /** The last second. */
+    private var recentLevels: [Live] = []
     /** Parents choose the camera, also for browsers. */
     private var chosen = Want()
     private var rtc: Rtc?
@@ -154,7 +170,8 @@ final class BabyMonitor: Monitor, SessionListener {
 
     func start() { build() }
 
-    private func heard(_ samples: UnsafeBufferPointer<Float>, _ rate: Int) {
+    private func heard(_ samples: UnsafeBufferPointer<Float>, _ rate: Int, own: Bool) {
+        encoder.onSamples(samples, sampleRate: rate, ownMicrophone: own)
         mic.onSamples(samples, sampleRate: rate, channels: 1)
         recognizer.onSamples(samples, sampleRate: rate)
     }
@@ -163,7 +180,7 @@ final class BabyMonitor: Monitor, SessionListener {
         mic.reset()
         let r = Rtc(role: .baby, onPlayed: { _, _ in }, onSamples: { [weak self] samples, rate in
             self?.tapWorks = true
-            self?.heard(samples, rate)
+            self?.heard(samples, rate, own: false)
         })
         rtc = r
         let source = r.factory.audioSource(with: Rtc.babyAudioConstraints())
@@ -191,6 +208,7 @@ final class BabyMonitor: Monitor, SessionListener {
         sound.stop()
         ownMicrophone?.stop()
         ownMicrophone = nil
+        encoder.stop()
         recognizer.close()
     }
 
@@ -238,6 +256,7 @@ final class BabyMonitor: Monitor, SessionListener {
 
     func onSignal(id: String, signal: Signal) {
         guard let pair = store.data.pairs.first(where: { $0.id == id }) else { return }
+        if signal.k == Signal.ask { return onAsk(pair, signal) }
         let candidate = candidates[id].flatMap { $0.session.peerSid == signal.sid ? $0 : nil }
         let current = candidate ?? listener(id)
         if signal.k == Signal.hello {
@@ -279,6 +298,45 @@ final class BabyMonitor: Monitor, SessionListener {
         c.session.onSignal(signal)
     }
 
+    private func onAsk(_ pair: StoredPair, _ signal: Signal) {
+        if pair.viewer || !signal.compatible { return }
+        let now = monotonicMs()
+        let sender = backups[pair.id] ?? BackupSender()
+        backups[pair.id] = sender
+        switch sender.onAsk(now, signal) {
+        case .none: break
+        case .greeting: signaling.send(pair.id, sender.greeting(signal))
+        case .sound: checkBackups(now)
+        }
+    }
+
+    private func checkBackups(_ now: Int64) {
+        let new = Set(backups.filter { $0.value.active(now) }.keys)
+        if new == served { return }
+        func name(_ id: String) -> String { store.data.pairs.first { $0.id == id }?.name ?? "" }
+        new.subtracting(served).forEach { log.add(.listening, name($0)) }
+        served.subtracting(new).forEach { log.add(.left, name($0)) }
+        Diag.log("emergency path for \(new.count) phones")
+        if served.isEmpty { recentLevels = [] }
+        served = new
+        if new.isEmpty { encoder.stop() } else { encoder.start() }
+        changed()
+    }
+
+    /** Once per second: what has happened since the last time. */
+    private func sendBackups(_ now: Int64) {
+        checkBackups(now)
+        if served.isEmpty { return }
+        let live = [heartbeat(mic.status())] + recentLevels
+        let opus = encoder.take()
+        for id in served { if let s = backups[id] { signaling.send(id, s.sound(live, opus)) } }
+    }
+
+    private func heartbeat(_ status: MicMeter.Status) -> Live {
+        Live(k: Live.heartbeat, n: beat, bat: power.percent, chg: power.charging, hot: power.hot, mic: micWasOk ? "ok" : status.rawValue,
+            video: cameraConfig != nil, sound: sound.on, lit: light, vis: visible)
+    }
+
     func onReachable(id: String) {} // the parent phone starts
     func onNetworkChange(_ now: Int64) {}
 
@@ -288,6 +346,8 @@ final class BabyMonitor: Monitor, SessionListener {
     }
 
     func onPairsChanged() {
+        backups = backups.filter { b in store.data.pairs.contains { $0.id == b.key } }
+        checkBackups(monotonicMs())
         for id in sessions.map({ $0.pair.id }) where !store.data.pairs.contains(where: { $0.id == id }) {
             dropCandidate(id)
             drop(id, "removed")
@@ -317,8 +377,7 @@ final class BabyMonitor: Monitor, SessionListener {
                 changed()
             }
             limitVideo() // first, because it can switch off the camera
-            var message = Live(k: Live.heartbeat, n: beat, bat: power.percent, chg: power.charging, hot: power.hot, mic: ok ? "ok" : status.rawValue,
-                video: cameraConfig != nil, sound: sound.on, lit: light, vis: visible)
+            var message = heartbeat(status)
             for l in sessions {
                 message.lim = l.session.videoLimit
                 l.session.send(message)
@@ -367,7 +426,7 @@ final class BabyMonitor: Monitor, SessionListener {
         if !recording && ownMicrophone == nil && now - ownMicrophoneAt > 3_000 && Permissions.microphone {
             ownMicrophoneAt = now
             mic.reset()
-            let own = OwnMicrophone { [weak self] samples, rate in self?.heard(samples, rate) }
+            let own = OwnMicrophone { [weak self] samples, rate in self?.heard(samples, rate, own: true) }
             if own.running { ownMicrophone = own }
         } else if recording, let own = ownMicrophone {
             own.stop()
@@ -399,7 +458,7 @@ final class BabyMonitor: Monitor, SessionListener {
         let now = monotonicMs()
         if level > BabyMonitor.audibleDb { lastAudible = now }
         // One more second after the last sound, so that the classifier hears all of it.
-        recognizer.active = now - lastAudible < 1200 && (!sessions.isEmpty || alone)
+        recognizer.active = now - lastAudible < 1200 && (!sessions.isEmpty || !served.isEmpty || alone)
         let verdict = recognizer.verdict()
         let above = floor.onLevel(now, db: level, playing: sound.on, changedAt: sound.changedAt)
         let threshold = NoiseGate.threshold(settings.sensitivity)
@@ -407,6 +466,11 @@ final class BabyMonitor: Monitor, SessionListener {
             baby: verdict?.kind.human == true, patient: settings.quietLater)
         let message = Live(k: Live.level, db: level, snd: verdict?.kind.id, oth: verdict?.other == true ? true : nil, flr: above)
         sessions.forEach { $0.session.send(message) }
+        recentLevels.append(message)
+        if recentLevels.count >= 4 {
+            sendBackups(now)
+            recentLevels = []
+        }
     }
 
     // The camera serves the wishes of all parent phones together.
@@ -577,6 +641,8 @@ final class BabyMonitor: Monitor, SessionListener {
     func fill(_ state: inout UiState) {
         let connected = sessions.filter { $0.session.connected }
         state.listeners = connected.map { ListenerState(id: $0.pair.id, name: $0.pair.name, route: $0.route, watching: $0.watching, talking: $0.talking, viewer: $0.pair.viewer) }
+        state.listeners += store.data.pairs.filter { p in served.contains(p.id) && !connected.contains { $0.pair.id == p.id } }
+            .map { ListenerState(id: $0.id, name: $0.name, route: .backup, watching: false, talking: false) }
         state.micLevel = ownMicrophone != nil || !connected.isEmpty ? level : nil
         state.alone = alone
         state.micOk = micWasOk

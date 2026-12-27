@@ -50,8 +50,9 @@ class AlarmActivity : ComponentActivity() {
                     Arrangement.spacedBy(24.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
                     Symbol(R.drawable.ic_warning, if (urgent) Color.White else Warn, 72.dp)
                     state.problems.forEach { p ->
-                        val name = state.babies.find { it.id == p.source }?.name
-                        Text((if (name != null) "$name\n" else "") + stringResource(MonitorService.alarmText(p.reason)),
+                        val baby = state.babies.find { it.id == p.source }
+                        val name = baby?.name
+                        Text((if (name != null) "$name\n" else "") + stringResource(MonitorService.alarmText(p.reason, baby?.fault)),
                             style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(horizontal = 24.dp), textAlign = TextAlign.Center, color = Color.White)
                     }
                     Button({ client.send(Command.Silence) }, Modifier.fillMaxWidth(0.8f).heightIn(min = 96.dp)) {

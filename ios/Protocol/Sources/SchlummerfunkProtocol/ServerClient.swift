@@ -23,6 +23,13 @@ protocol ServerClientListener: AnyObject {
 final class ServerClient {
     static let pingPause: Int64 = 25_000
     static let silenceLimit: Int64 = 40_000
+    /** With at least two unanswered pings before the end. */
+    static let urgentPing: Int64 = 5_000
+    static let urgentSilence: Int64 = 15_000
+    static let firstPause: Int64 = 2_000
+    static let longestPause: Int64 = 15_000
+    /** Messages that the system has not sent yet. */
+    private static let maxPending = 5
     static let iceRefresh: Int64 = 6 * 3600_000
     static let iceRetry: Int64 = 10 * 60_000
     static let connectLimit: Int64 = 15_000
@@ -38,8 +45,12 @@ final class ServerClient {
     private var running = false
     private var timer: DispatchSourceTimer?
     private var retry: DispatchWorkItem?
-    private var pause: Int64 = 1000
+    private var pause = ServerClient.firstPause
     private(set) var connected = false
+    /** Somebody waits for the other phone. Then a dead connection must be noticed sooner, and it must be clear whether the server answers. */
+    var urgent = false { didSet { if urgent && !oldValue { urgentSince = now() } } }
+    private var urgentSince: Int64 = 0
+    private var pending = 0
 
     // Of the current connection.
     private var reached = false
@@ -80,7 +91,17 @@ final class ServerClient {
         send(Frame(t: "leave", topic: topic))
     }
 
-    func send(topic: String, data: String) { send(Frame(t: "msg", topic: topic, data: data)) }
+    /** The server has answered within this time. */
+    func heardWithin(_ ms: Int64) -> Bool { connected && now() - lastHeard <= ms }
+
+    /** `late`: worthless if it arrives late, so it does not join a queue. */
+    func send(topic: String, data: String, late: Bool = true) {
+        if !late && pending > ServerClient.maxPending { return }
+        send(Frame(t: "msg", topic: topic, data: data))
+    }
+
+    /** Somewhere between half and all of it: after a restart of the server not all phones must come back in the same moment. */
+    static func spread(_ pause: Int64) -> Int64 { Int64.random(in: pause / 2...pause) }
 
     /** After a network change the old connection is dead, but nobody tells. */
     func reconnect() {
@@ -93,7 +114,10 @@ final class ServerClient {
 
     private func send(_ frame: Frame) {
         guard connected, let s = socket else { return }
-        s.send(.string(frame.encode())) { _ in }
+        pending += 1
+        s.send(.string(frame.encode())) { [weak self] _ in
+            self?.queue.async { if let c = self, c.socket === s { c.pending -= 1 } }
+        }
     }
 
     private func now() -> Int64 { monotonicMs() + 1 }
@@ -114,11 +138,11 @@ final class ServerClient {
         guard socket === s else { return }
         close()
         guard running else { return }
-        if reached { pause = 1000 }
+        if reached { pause = ServerClient.firstPause }
         let item = DispatchWorkItem { [weak self] in self?.connect() }
         retry = item
-        queue.asyncAfter(deadline: .now() + .milliseconds(Int(pause)), execute: item)
-        pause = min(pause * 2, 15_000)
+        queue.asyncAfter(deadline: .now() + .milliseconds(Int(ServerClient.spread(pause))), execute: item)
+        pause = min(pause * 2, ServerClient.longestPause)
     }
 
     private func connect() {
@@ -133,6 +157,7 @@ final class ServerClient {
         }
         let s = ServerClient.http.webSocketTask(with: address)
         socket = s
+        pending = 0
         reached = false
         startedAt = now()
         lastPing = 0
@@ -191,9 +216,10 @@ final class ServerClient {
     private func tick(_ s: URLSessionWebSocketTask) {
         guard socket === s else { return }
         let time = now()
-        if time - lastHeard > ServerClient.silenceLimit || (!connected && time - startedAt > ServerClient.connectLimit) { return ended(s) }
+        let dead = time - lastHeard > ServerClient.silenceLimit || (urgent && connected && time - max(lastHeard, urgentSince) > ServerClient.urgentSilence)
+        if dead || (!connected && time - startedAt > ServerClient.connectLimit) { return ended(s) }
         if !connected { return }
-        if time - lastPing >= ServerClient.pingPause {
+        if time - lastPing >= (urgent ? ServerClient.urgentPing : ServerClient.pingPause) {
             lastPing = time
             send(Frame(t: "ping"))
         }

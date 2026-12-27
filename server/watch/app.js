@@ -92,7 +92,7 @@ class Line {
       clearInterval(this.ping);
       if (this.closed || this.ws !== ws) return;
       this.on(null, { t: 'gone' });
-      this.timer = setTimeout(() => this.connect(), this.pause);
+      this.timer = setTimeout(() => this.connect(), this.pause * (0.5 + Math.random() / 2)); // not all in the same moment
       this.pause = Math.min(this.pause * 2, 15000);
     };
     this.ping = setInterval(() => {

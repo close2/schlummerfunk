@@ -137,6 +137,8 @@ struct BabyCard: View {
     @State private var editing = false
 
     private var want: Want { state.pairs.first { $0.id == baby.id }?.want ?? Want() }
+    /** Everything but sound needs more than the emergency path. */
+    private var full: Bool { baby.health == .ok && baby.route != .backup }
     private var color: Color { baby.stopped ? .warn : baby.health == .ok ? .good : baby.health == .lost ? .bad : .warn }
 
     var body: some View {
@@ -154,12 +156,14 @@ struct BabyCard: View {
                 }
             }
             if baby.outdated { Problem(L("outdated")) }
-            ForEach(problems, id: \.self) { Problem(alarmText($0.reason)) }
+            ForEach(problems, id: \.self) { Problem(alarmText($0.reason, baby.fault)) }
+            if baby.health == .warning, !baby.stopped, let text = faultText(baby.fault) { Note(text, color: .warn) }
+            if baby.health == .ok && !full { Note(L("backup_text"), color: .warn) }
             if baby.health == .warning || baby.health == .lost, baby.secondsSilent > 0 { Note(L("silent_for", baby.secondsSilent), color: .warn) }
             LevelBar(db: baby.level, threshold: baby.talking ? nil : NoiseGate.threshold(state.settings.sensitivity), color: baby.talking ? .moon : baby.noisy ? .warn : .sky)
             quiet
             pause
-            if want.video && baby.videoAllowed { video }
+            if want.video && baby.videoAllowed && baby.route != .backup { video }
             controls
             if more { MoreControls(baby: baby, want: want) }
         }
@@ -223,7 +227,7 @@ struct BabyCard: View {
                     .padding(.vertical, 10).padding(.horizontal, 14).frame(maxWidth: .infinity)
                     .background(talking ? Color.moon : Color.cardHigh, in: RoundedRectangle(cornerRadius: 12))
                     .gesture(DragGesture(minimumDistance: 0).onChanged { _ in talk(true) }.onEnded { _ in talk(false) })
-                    .opacity(baby.health == .ok ? 1 : 0.4)
+                    .opacity(full ? 1 : 0.4)
                 Button { toggleVideo() } label: { Image(systemName: want.video ? "video.fill" : "video") }.buttonStyle(QuietButtonStyle())
                     .opacity(baby.videoAllowed ? 1 : 0.4)
                 Button { more.toggle() } label: { Image(systemName: more ? "chevron.up" : "ellipsis") }.buttonStyle(QuietButtonStyle())
@@ -242,7 +246,7 @@ struct BabyCard: View {
             talking = false
             return engine.talk(baby.id, false)
         }
-        if baby.health != .ok { return }
+        if !full { return }
         if !Permissions.microphone {
             // The question of the system would end the touch anyway.
             return Permissions.askMicrophone { ok in noMicrophone = !ok }

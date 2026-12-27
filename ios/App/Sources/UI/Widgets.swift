@@ -167,6 +167,7 @@ func routeText(_ route: Route) -> String {
     case .local: return L("route_local")
     case .direct: return L("route_direct")
     case .relay: return L("route_relay")
+    case .backup: return L("route_backup")
     }
 }
 

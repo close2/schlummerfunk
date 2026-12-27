@@ -150,7 +150,8 @@ final class Engine: ObservableObject, SignalingListener {
         let changed: () -> Void = { [weak self] in self?.dirty = true }
         let m: Monitor
         if role == .baby { m = BabyMonitor(store: store, signaling: s, log: log, blobs: blobs, notifier: notifier, changed: changed) }
-        else { m = ParentMonitor(store: store, signaling: s, log: log, blobs: blobs, notifier: notifier, resumed: resumed, changed: changed) }
+        else { m = ParentMonitor(store: store, signaling: s, log: log, blobs: blobs, notifier: notifier, resumed: resumed,
+            online: { [weak self] in self?.path.currentPath.status == .satisfied || !ownAddresses().isEmpty }, changed: changed) }
         monitor = m
         log.add(.started)
         m.start()
@@ -173,7 +174,7 @@ final class Engine: ObservableObject, SignalingListener {
         log.add(.stopped)
         home.update(nil)
         notices.starve()
-        notices.showAlarm([], audible: true)
+        notices.showAlarm([], texts: [], audible: true)
         stopSearching()
         // Leave a moment for the farewell message.
         farewell += 1
@@ -234,7 +235,7 @@ final class Engine: ObservableObject, SignalingListener {
         monitor?.tick(now)
         if let role = signalingRole, monitor != nil {
             if n % 40 == 1 { if store.data.settings.watchdog { notices.feed(role) } else { notices.starve() } }
-            if let p = parent { notices.showAlarm(Set(p.ringing.map { $0.reason }), audible: !Output.muted) }
+            if let p = parent { notices.showAlarm(Set(p.ringing.map { $0.reason }), texts: Set(p.ringing.map { alarmText($0.reason, p.fault($0.source)) }), audible: !Output.muted) }
         }
         if signalingRole == .parent && n % 8 == 0 {
             let searching = pairing != nil || parent?.allConnected == false

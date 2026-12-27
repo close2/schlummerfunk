@@ -44,6 +44,7 @@ import monster.hexe.schlummerfunk.common.UiState
 import monster.hexe.schlummerfunk.connection.LanAddress
 import monster.hexe.schlummerfunk.protocol.AlarmReason
 import monster.hexe.schlummerfunk.protocol.Blobs
+import monster.hexe.schlummerfunk.protocol.Fault
 import monster.hexe.schlummerfunk.protocol.Invite
 import monster.hexe.schlummerfunk.protocol.LinkHealth
 import monster.hexe.schlummerfunk.protocol.PairKeys
@@ -91,6 +92,7 @@ class MonitorService : Service(), Signaling.Listener {
     private var lastJson = ""
     private var lastStatus = ""
     private var alarmShown: Set<AlarmReason> = emptySet()
+    private var alarmTexts = emptyList<String>()
 
     override fun onCreate() {
         super.onCreate()
@@ -203,7 +205,7 @@ class MonitorService : Service(), Signaling.Listener {
         awake.on()
         val s = openSignaling(role)
         val m = if (role == Role.BABY) BabyMonitor(this, scope, store, s, networks, log, blobs, notifier) { dirty = true }
-            else ParentMonitor(this, scope, store, s, log, blobs, notifier, resumed) { dirty = true }
+            else ParentMonitor(this, scope, store, s, log, blobs, notifier, resumed, { networks.online }) { dirty = true }
         monitor = m
         (m as? BabyMonitor)?.visible = visible
         log.add(LogKind.STARTED)
@@ -233,7 +235,7 @@ class MonitorService : Service(), Signaling.Listener {
             if (monitor == null) store.data.pairs.forEach { s?.remove(it.id) }
             closeSignalingIfUnused()
         }
-        showAlarm(emptySet())
+        showAlarm(emptySet(), emptyList())
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
         dirty = true
@@ -298,7 +300,7 @@ class MonitorService : Service(), Signaling.Listener {
         }
         if (parent != null) {
             if (!store.data.settings.watchdog) watchdog.off() else if (!hangs()) watchdog.feed()
-            showAlarm(parent.ringing.map { it.second }.toSet())
+            showAlarm(parent.ringing.map { it.second }.toSet(), parent.ringing.map { (id, reason) -> getString(alarmText(reason, parent.fault(id))) }.distinct())
         }
         if (signalingRole == Role.PARENT && ticks % 8 == 0) {
             val searching = pairing != null || parent?.allConnected == false
@@ -612,16 +614,18 @@ class MonitorService : Service(), Signaling.Listener {
             .apply { if (Build.VERSION.SDK_INT >= 31) setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE) }
             .build()
 
-    private fun showAlarm(reasons: Set<AlarmReason>) {
-        if (reasons == alarmShown) return
+    private fun showAlarm(reasons: Set<AlarmReason>, texts: List<String>) {
+        if (reasons == alarmShown && texts == alarmTexts) return
+        val known = reasons == alarmShown // only the text is better now
         alarmShown = reasons
+        alarmTexts = texts
         val manager = getSystemService(NotificationManager::class.java)
         if (reasons.isEmpty()) return manager.cancel(ID_ALARM)
         val screen = PendingIntent.getActivity(this, 2, Intent(this, AlarmActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE)
         val silence = PendingIntent.getService(this, 3, Intent(this, MonitorService::class.java).setAction(ACTION_SILENCE), PendingIntent.FLAG_IMMUTABLE)
         manager.notify(ID_ALARM, Notification.Builder(this, CHANNEL_ALARM).setSmallIcon(R.drawable.ic_status)
-            .setContentTitle(getString(R.string.alarm_title)).setContentText(reasons.joinToString { getString(alarmText(it)) })
+            .setContentTitle(getString(R.string.alarm_title)).setContentText(texts.joinToString()).setOnlyAlertOnce(known)
             .setCategory(Notification.CATEGORY_ALARM).setVisibility(Notification.VISIBILITY_PUBLIC).setOngoing(true)
             .setContentIntent(screen)
             // Small things do not light up a dark bedroom.
@@ -726,9 +730,17 @@ class MonitorService : Service(), Signaling.Listener {
                 .apply { setSound(null, null); enableVibration(false) })
         }
 
-        fun alarmText(reason: AlarmReason): Int = when (reason) {
-            AlarmReason.CONNECTION -> R.string.alarm_connection
-            AlarmReason.NOT_CONNECTED -> R.string.alarm_not_connected
+        /** Null: nothing is known, and the usual text has to do. */
+        fun faultText(fault: Fault?): Int? = when (fault) {
+            Fault.HERE -> R.string.fault_here
+            Fault.THERE -> R.string.fault_there
+            Fault.BETWEEN -> R.string.fault_between
+            Fault.UNKNOWN, null -> null
+        }
+
+        fun alarmText(reason: AlarmReason, fault: Fault? = null): Int = when (reason) {
+            AlarmReason.CONNECTION -> faultText(fault) ?: R.string.alarm_connection
+            AlarmReason.NOT_CONNECTED -> faultText(fault) ?: R.string.alarm_not_connected
             AlarmReason.STOPPED -> R.string.baby_stopped
             AlarmReason.MICROPHONE -> R.string.alarm_microphone
             AlarmReason.PLAYBACK -> R.string.alarm_playback

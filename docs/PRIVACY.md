@@ -11,9 +11,10 @@
   phones belong together. This is kept in memory only and is gone when the connection ends. It cannot read the content.
   If a relay is used, encrypted sound and video pass through it. To share a free relay fairly, the server counts for one day, in memory only,
   how much each IP address has used.
+  If the phones cannot connect in any other way, the sound passes through the server itself, encrypted end to end like everything else. It is forwarded at once and never stored.
 - **Cloudflare:** the default server is reached through Cloudflare, and phones ask Cloudflare's STUN server (`stun.cloudflare.com`) for their public address.
   So Cloudflare also sees the IP addresses of the phones, when they are connected and which two belong together. It cannot read the content,
-  and sound and video do not pass through it. With your own server you decide whether Cloudflare is involved.
+  and video does not pass through it. Sound does only if the phones cannot connect in any other way, encrypted end to end. With your own server you decide whether Cloudflare is involved.
 - **Cloudflare's relay:** the operator of a server can use it instead of an own relay. Then encrypted sound and video pass through Cloudflare, too.
 - **A server that runs at Cloudflare:** instead of the program for an own machine, an operator can use [`cloudflare/`](../cloudflare/README.md). The default server does not.
   Then Cloudflare itself connects the phones, in the EU unless the operator changes that. If its relay is open for everybody, it keeps for one day which access belongs to which

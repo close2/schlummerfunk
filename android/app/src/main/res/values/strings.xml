@@ -20,6 +20,9 @@
     <string name="alarm_title">Please check</string>
     <string name="silence">Silence</string>
     <string name="alarm_connection">No connection to the baby phone</string>
+    <string name="fault_here">This phone has no network</string>
+    <string name="fault_there">The baby phone does not answer. This phone is online.</string>
+    <string name="fault_between">The baby phone answers, but no sound arrives</string>
     <string name="alarm_microphone">The microphone of the baby phone is not working</string>
     <string name="alarm_noise">Your baby is awake</string>
     <string name="alarm_motion">Movement in the picture</string>
@@ -75,6 +78,8 @@
     <string name="route_local">local network</string>
     <string name="route_direct">direct</string>
     <string name="route_relay">relayed</string>
+    <string name="route_backup">emergency path</string>
+    <string name="backup_text">The phones cannot connect directly. The sound comes another way, about a second late. No picture, no talking.</string>
     <string name="silent_for">Nothing heard for %1$d s</string>
     <string name="charging">charging</string>
     <string name="baby_stopped">Monitoring was stopped on the baby phone</string>

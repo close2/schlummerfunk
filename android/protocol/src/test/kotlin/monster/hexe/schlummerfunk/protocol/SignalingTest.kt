@@ -72,6 +72,40 @@ class SignalingTest {
         return server
     }
 
+    /** Sound for some seconds through the real server and the LAN. */
+    @Test fun emergencyPath() {
+        val url = "ws://127.0.0.1:${freePort().also { startServer(it) }}"
+        val baby = Phone(Role.BABY); val parent = Phone(Role.PARENT)
+        val port = onThread { baby.signaling.listen(0).also { baby.signaling.add("p", key, url, null) } }
+        onThread { parent.signaling.add("p", key, url, null, listOf(InetSocketAddress("127.0.0.1", port))) }
+        eventually("both online") { baby.reachable > 0 && parent.reachable > 1 }
+        onThread { parent.signaling.setUrgent("p", true) }
+        val asker = BackupAsker(); val sender = BackupSender()
+        val start = System.currentTimeMillis()
+        fun now() = System.currentTimeMillis() - start + 1
+        asker.start(now())
+        var sent = 0; var heard = 0; var seenByBaby = 0; var seenByParent = 0
+        val sound = OpusPackets.join(List(50) { ByteArray(60) { 1 } })!!
+        while (now() < 5000) {
+            asker.tick(now())?.let { onThread { parent.signaling.send("p", it) } }
+            Thread.sleep(50)
+            while (seenByBaby < baby.signals.size) {
+                val ask = baby.signals[seenByBaby++]
+                if (sender.onAsk(now(), ask) == BackupSender.Reply.GREETING) onThread { baby.signaling.send("p", sender.greeting(ask)) }
+            }
+            if (sender.active(now()) && now() / 200 > sent) { sent = (now() / 200).toInt(); onThread { baby.signaling.send("p", sender.sound(emptyList(), sound)) } }
+            while (seenByParent < parent.signals.size) {
+                val s = parent.signals[seenByParent++]
+                if (asker.accepts(now(), s) && s.opus?.let(OpusPackets::decode)?.size == 50) heard++
+            }
+        }
+        assertTrue("$heard messages", heard > 15)
+        assertTrue("both ways are used", parent.signals.size > heard * 3 / 2)
+        assertTrue(onThread { parent.signaling.serverAnswers("p") })
+        servers.forEach { it.destroy() }
+        eventually("the server no longer answers") { !onThread { parent.signaling.serverAnswers("p") } }
+    }
+
     @Test fun lanOnly() {
         val baby = Phone(Role.BABY); val parent = Phone(Role.PARENT)
         val port = onThread { baby.signaling.listen(0).also { baby.signaling.add("p", key, "", null) } }

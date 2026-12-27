@@ -45,6 +45,9 @@ internal class LineSocket(private val socket: Socket) {
 
     val isClosed: Boolean get() = socket.isClosed
 
+    /** Lines that wait. */
+    val waiting: Int get() = queue.size
+
     fun send(frame: Frame) {
         if (!queue.offer(frame.encode())) close()
     }
@@ -157,8 +160,9 @@ class LanServer(
         }
     }
 
-    fun send(topic: String, data: String) {
-        connections.forEach { (line, e) -> if (e.topic == topic) line.send(Frame("msg", topic = topic, data = data)) }
+    /** [late]: worthless if it arrives late, so it does not join a queue. */
+    fun send(topic: String, data: String, late: Boolean = true) {
+        connections.forEach { (line, e) -> if (e.topic == topic && (late || line.waiting < 5)) line.send(Frame("msg", topic = topic, data = data)) }
     }
 
     fun disconnect(topic: String) = connections.forEach { (line, e) -> if (e.topic == topic) line.close() }
@@ -213,9 +217,10 @@ class LanClient(
         }
     }
 
-    fun send(data: String) {
+    /** [answer]: the other phone will certainly answer. */
+    fun send(data: String, answer: Boolean = true) {
         val l = line ?: return
-        if (askedAt == 0L) askedAt = System.nanoTime()
+        if (answer && askedAt == 0L) askedAt = System.nanoTime()
         l.send(Frame("msg", topic = topic, data = data))
     }
 

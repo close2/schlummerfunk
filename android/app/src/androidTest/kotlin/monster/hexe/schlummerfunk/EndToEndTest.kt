@@ -374,24 +374,35 @@ class EndToEndTest {
         baby.start(StoredPair("p", "Parent", Role.BABY, key, server))
         parent.start(StoredPair("p", "Baby", Role.PARENT, key, server))
         fun seen() = parent.state().babies.single()
+        fun tone(buffer: java.nio.ByteBuffer) {
+            for (i in 0 until buffer.capacity() / 2) { buffer.put(2 * i, 0); buffer.put(2 * i + 1, if (i % 16 < 8) 0x20 else 0xE0.toByte()) }
+        }
         eventually("server") { listOf(baby, parent).all { p -> p.on { p.signaling.relayOffered("p") == false } } }
-        val end = SystemClock.elapsedRealtime() + 10_000
+
+        // Until then the sound comes through the server itself.
+        eventually("emergency path") { seen().health == LinkHealth.OK && seen().route == Route.BACKUP }
+        eventually("the baby phone shows who listens") { baby.state().listeners.singleOrNull()?.route == Route.BACKUP }
+        assertTrue("quiet room: ${seen().level}", seen().level < -40)
+        val quiet = Rtc.babyVoice
+        Rtc.babyVoice = ::tone
+        eventually("the baby is heard on the emergency path", 10) { seen().level > -40 }
+        Rtc.babyVoice = quiet
+        val end = SystemClock.elapsedRealtime() + 40_000 // longer than several attempts of WebRTC
         while (SystemClock.elapsedRealtime() < end) {
-            assertTrue("connected without the relay", seen().health != LinkHealth.OK)
+            assertTrue("the emergency path holds: ${seen()}", seen().health == LinkHealth.OK && seen().route == Route.BACKUP && seen().micOk)
+            assertTrue("no alarm: ${parent.state().problems}", parent.state().problems.none { it.reason.urgent })
+            assertTrue("this phone plays", parent.on { (parent.monitor as ParentMonitor).plays })
             Thread.sleep(250)
         }
 
         baby.enterKey(relayKey)
         parent.enterKey(relayKey)
         val start = SystemClock.elapsedRealtime()
-        eventually("connected through the relay") { seen().health == LinkHealth.OK }
+        eventually("connected through the relay") { seen().health == LinkHealth.OK && seen().route != Route.BACKUP }
         android.util.Log.i("schlummerfunk", "TEST relay works after ${SystemClock.elapsedRealtime() - start} ms")
         eventually("route") { seen().route == Route.RELAY }
 
         // From the baby: health needs its sound. A loud baby must be loud here.
-        fun tone(buffer: java.nio.ByteBuffer) {
-            for (i in 0 until buffer.capacity() / 2) { buffer.put(2 * i, 0); buffer.put(2 * i + 1, if (i % 16 < 8) 0x20 else 0xE0.toByte()) }
-        }
         assertTrue("quiet room: ${seen().level}", seen().level < -40)
         val room = Rtc.babyVoice
         Rtc.babyVoice = ::tone
@@ -924,15 +935,23 @@ class EndToEndTest {
             firewall("-D INPUT -p udp -m statistic --mode random --probability 0.25 -j DROP")
             eventually("normal again") { seen().health == LinkHealth.OK }
 
-            // Nothing gets through: alarm. Then everything heals without help.
+            // A network without UDP: the sound takes the emergency path in time.
             firewall("-I INPUT -p udp -j DROP")
+            eventually("emergency path") { seen().route == Route.BACKUP && seen().health == LinkHealth.OK }
+            val stable = SystemClock.elapsedRealtime() + 20_000
+            while (SystemClock.elapsedRealtime() < stable) {
+                assertTrue("no alarm: ${parent.state()}", seen().health == LinkHealth.OK && !parent.state().ringing)
+                Thread.sleep(250)
+            }
+
+            // Nothing gets through: alarm. Then everything heals without help.
             firewall("-I INPUT -p tcp --dport $port -j DROP")
             eventually("alarm") { parent.state().ringing }
             Thread.sleep(20_000)
             firewall("-D INPUT -p udp -j DROP")
             firewall("-D INPUT -p tcp --dport $port -j DROP")
             val restored = SystemClock.elapsedRealtime()
-            eventually("heals", 60) { seen().health == LinkHealth.OK && !parent.state().ringing }
+            eventually("heals", 60) { seen().health == LinkHealth.OK && seen().route == Route.LOCAL && !parent.state().ringing }
             android.util.Log.i("schlummerfunk", "TEST healed after ${SystemClock.elapsedRealtime() - restored} ms")
         } finally {
             firewall("-F INPUT")

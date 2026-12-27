@@ -23,6 +23,8 @@ final class ParentMonitor: Monitor {
     private static let insistMs: Int64 = 60_000
     private static let longGapMs: Int64 = 5 * 60_000
     private static let staleMs: Int64 = 5_000
+    /** Reports in one message of the emergency path. */
+    private static let maxLive = 20
 
     private let queue = DispatchQueue.main
     fileprivate let store: Store
@@ -32,6 +34,8 @@ final class ParentMonitor: Monitor {
     private let notifier: Notifier
     /** Continues after the system has ended the app: a missing connection is then never just a wrong setup. */
     fileprivate let resumed: Bool
+    /** This phone has any network. */
+    fileprivate let online: () -> Bool
     fileprivate let changed: () -> Void
 
     private var babies: [Baby] = []
@@ -47,7 +51,7 @@ final class ParentMonitor: Monitor {
     private var knownOutput: String?
     private var outputSince: Int64 = 0
     private var outputGoneAt: Int64 = 0
-    private let playedAt = Moment()
+    fileprivate let playedAt = Moment()
     private var playbackExpectedSince: Int64 = 0
     private var playbackFailedAt: Int64 = 0
     private var rebuiltAt: Int64 = 0
@@ -60,13 +64,14 @@ final class ParentMonitor: Monitor {
 
     fileprivate var settings: Settings { store.data.settings }
 
-    init(store: Store, signaling: Signaling, log: EventLog, blobs: Blobs, notifier: Notifier, resumed: Bool, changed: @escaping () -> Void) {
+    init(store: Store, signaling: Signaling, log: EventLog, blobs: Blobs, notifier: Notifier, resumed: Bool, online: @escaping () -> Bool, changed: @escaping () -> Void) {
         self.store = store
         self.signaling = signaling
         self.log = log
         self.blobs = blobs
         self.notifier = notifier
         self.resumed = resumed
+        self.online = online
         self.changed = changed
     }
 
@@ -101,7 +106,7 @@ final class ParentMonitor: Monitor {
     private func checkPlayback(_ now: Int64) {
         let last = playedAt.get()
         if last == 0 { return } // this phone has never told that it plays, so its silence proves nothing
-        if !babies.contains(where: { $0.link.state == .connected }) {
+        if !babies.contains(where: { $0.link.state == .connected || $0.onBackup }) {
             playbackExpectedSince = now
             // Long enough for a new connection after the repair. Without one there is nothing to play.
             if now - connectedAt > 40_000 { playbackFailedAt = 0 }
@@ -207,6 +212,7 @@ final class ParentMonitor: Monitor {
     func onAudioRestored() {
         player.keepAlive()
         player.resume()
+        babies.forEach { $0.restartBackup() }
     }
 
     func setWant(_ id: String, _ want: Want) {
@@ -235,6 +241,7 @@ final class ParentMonitor: Monitor {
     func deleteFile(_ id: String, _ file: String) { baby(id)?.session?.send(Ctl(k: Ctl.delete, file: file)) }
     func videoTrack(_ id: String) -> RTCVideoTrack? { baby(id)?.video }
 
+    func fault(_ id: String) -> Fault { baby(id)?.fault ?? .unknown }
     var allConnected: Bool { !babies.isEmpty && babies.allSatisfy { $0.link.state == .connected } }
 
     func tick(_ now: Int64) {
@@ -271,7 +278,7 @@ final class ParentMonitor: Monitor {
         guard escalation.update(now, active: reach.ready && !open.isEmpty, delayMs: Int64(reach.delayMinutes) * 60_000, repeatMs: Int64(reach.repeatMinutes) * 60_000) != nil,
               let first = open.first else { return }
         let name = store.data.pairs.first { $0.id == first.source }?.name ?? settings.deviceName
-        notifier.send(reach, text: "schlummerfunk: \(name): \(alarmText(first.reason)). \(L("reach_nobody"))") { [weak self] ok in
+        notifier.send(reach, text: "schlummerfunk: \(name): \(alarmText(first.reason, fault(first.source))). \(L("reach_nobody"))") { [weak self] ok in
             if !ok { self?.escalation.failed(monotonicMs()) }
         }
     }
@@ -312,6 +319,18 @@ final class ParentMonitor: Monitor {
         private var loudAt: Int64 = -10_000
         private var sounds: [Heard] = []
         private let helloSequence = SignalSequence()
+
+        // The emergency path. It counts like the other one, but the link goes on trying to repair itself.
+        private let asker = BackupAsker()
+        private var backupPlayer: BackupPlayer?
+        private var backupBeat: Int64 = 0
+        private let startedAt = monotonicMs()
+        /** The baby can be heard, but only that way. */
+        var onBackup: Bool { asker.active && health == .ok }
+        /** When the baby phone has answered in any way. */
+        private var signalAt = -Fault.recentMs - 1
+        private(set) var fault = Fault.unknown
+        private var shownRoute: Route { asker.active && backupBeat > 0 ? .backup : route }
 
         private var lastBeat: Int64 = 0
         private var lastSound: Int64 = 0
@@ -387,7 +406,7 @@ final class ParentMonitor: Monitor {
 
         /** A picture that stands still looks like a baby that sleeps well. */
         private func checkPicture(_ now: Int64) {
-            if pair?.want.video != true || latest.video != true || latest.lim == 0 || health != .ok { pictureSince = now }
+            if pair?.want.video != true || latest.video != true || latest.lim == 0 || health != .ok || asker.active { pictureSince = now }
             let age = now - max(pictures.at.get(), pictureSince)
             pictureAge = age > ParentMonitor.staleMs ? Int(age / 1000) : 0
             if age > 2 * ParentMonitor.staleMs && now - pictureAskedAt > 30_000 {
@@ -474,9 +493,54 @@ final class ParentMonitor: Monitor {
             session?.askForRepair()
         }
 
+        /** Without sound for `ParentLink.aliveMs` it begins, and it ends as soon as WebRTC works again. */
+        private func checkBackup(_ now: Int64, alive: Bool) {
+            let needed = !alive && !stopped && now - startedAt > ParentLink.aliveMs
+            if needed != asker.active {
+                Diag.log("emergency path \(needed ? "on" : "off")")
+                m.signaling.setUrgent(id, needed)
+                if needed { asker.start(now) } else { endBackup() }
+                m.changed()
+            }
+            if let ask = asker.tick(now) { m.signaling.send(id, ask) }
+            backupPlayer?.tick()
+        }
+
+        private func endBackup() {
+            asker.stop()
+            backupPlayer?.stop()
+            backupPlayer = nil
+            backupBeat = 0
+        }
+
+        /** After a phone call or the like. */
+        func restartBackup() { backupPlayer?.restart() }
+
+        private func onBackupSound(_ signal: Signal) {
+            let now = monotonicMs()
+            if !signal.compatible || !asker.accepts(now, signal) { return }
+            signalAt = now
+            let all = (signal.live ?? []).prefix(ParentMonitor.maxLive)
+            let packets = signal.opus.map(OpusPackets.decode) ?? []
+            if !packets.isEmpty && backupPlayer == nil {
+                let played = m.playedAt
+                backupPlayer = BackupPlayer { played.set(monotonicMs()) }
+            }
+            for beat in all where beat.k == Live.heartbeat {
+                backupBeat = now
+                onLive(beat, now)
+            }
+            let levels = all.filter { $0.k == Live.level }
+            for (at, l) in zip(asker.levelTimes(now, count: levels.count), levels) { onLive(l, at) }
+            applyVolume()
+            backupPlayer?.add(packets)
+        }
+
         func onSignal(_ signal: Signal) {
+            if signal.k == Signal.sound { return onBackupSound(signal) }
             guard let s = session, signal.to == s.sid else { return }
             let now = monotonicMs()
+            signalAt = now
             switch signal.k {
             case Signal.bye:
                 Diag.log("session ended by the baby phone, \((signal.why ?? "").prefix(20))")
@@ -504,16 +568,22 @@ final class ParentMonitor: Monitor {
             // While the baby phone itself reports a dead microphone, missing sound is not the network's fault.
             let heard = micOk && lastBeat > 0 ? min(lastBeat, lastSound) : lastBeat
             let alive = heard > 0 && now - heard < ParentLink.aliveMs
-            if heard > 0 {
-                watchedUntil = max(heard, watchedUntil)
+            checkBackup(now, alive: alive)
+            // Sound counts once it is unpacked, so that a message without any does not look like a quiet baby.
+            let backup = micOk && backupBeat > 0 ? min(backupBeat, backupPlayer?.decodedAt ?? 0) : backupBeat
+            let last = max(heard, backup)
+            if last > 0 {
+                watchedUntil = max(last, watchedUntil)
                 watch.alive(watchedUntil)
             }
             if session == nil && now - resetAt > 5_000 { link.start(now) } // it could not be created
             else { link.tick(now, alive: alive) }
             let old = health
             health = watch.health(now, warnMs: Int64(settings.warnSeconds) * 1000, alarmMs: Int64(settings.alarmSeconds) * 1000)
+            fault = health == .ok || stopped ? .unknown
+                : Fault.of(network: m.online(), server: m.signaling.serverAnswers(id), baby: now - signalAt <= Fault.recentMs)
             if health != old {
-                Diag.log("connection \(old.rawValue) -> \(health.rawValue), \((now - watchedUntil) / 1000) s, link \(link.state), route \(route.rawValue)")
+                Diag.log("connection \(old.rawValue) -> \(health.rawValue), \((now - watchedUntil) / 1000) s, link \(link.state), route \(shownRoute.rawValue), fault \(fault)")
                 if health == .lost {
                     lostAt = now
                     m.log.add(.lost, name)
@@ -521,7 +591,7 @@ final class ParentMonitor: Monitor {
                 if health == .ok {
                     // Nobody knows what happened during a long interruption.
                     if quietSince == 0 || (now - lostAt > ParentMonitor.longGapMs && old == .lost) { awake() }
-                    m.log.add(old == .lost || (everConnected && old == .waiting) ? .restored : .connected, name, detail: route.rawValue)
+                    m.log.add(old == .lost || (everConnected && old == .waiting) ? .restored : .connected, name, detail: shownRoute.rawValue)
                     everConnected = true
                 }
             }
@@ -561,6 +631,12 @@ final class ParentMonitor: Monitor {
         func onLive(_ session: Session, message: Live) {
             if session !== self.session { return }
             let now = monotonicMs()
+            if message.k == Live.heartbeat { lastBeat = now }
+            onLive(message, now)
+        }
+
+        /** Over whatever path. */
+        private func onLive(_ message: Live, _ now: Int64) {
             switch message.k {
             case Live.level:
                 guard let db = message.db else { return }
@@ -585,7 +661,6 @@ final class ParentMonitor: Monitor {
                 if open != gate.open { applyVolume() }
                 m.changed()
             case Live.heartbeat:
-                lastBeat = now
                 latest = message
                 let ok = message.mic == nil || message.mic == "ok"
                 if ok != micOk {
@@ -702,7 +777,9 @@ final class ParentMonitor: Monitor {
             case .alerts: on = false
             }
             // The volume keys of the phone do the rest.
-            audio?.source.volume = on ? Double(min(max(settings.gainPercent, 0), 800)) / 100 : 0
+            let gain = on ? Double(min(max(settings.gainPercent, 0), 800)) / 100 : 0
+            audio?.source.volume = gain
+            backupPlayer?.gain = Float(gain)
         }
 
         func talk(_ on: Bool) {
@@ -734,7 +811,10 @@ final class ParentMonitor: Monitor {
             talkSource = nil
         }
 
-        func beforeRebuild() { closeSession() }
+        func beforeRebuild() {
+            closeSession()
+            endBackup() // the next tick starts it again
+        }
 
         private func closeSession() {
             endTalk()
@@ -754,6 +834,7 @@ final class ParentMonitor: Monitor {
 
         func close() {
             link.stop()
+            endBackup()
             closeSession()
         }
 
@@ -762,7 +843,7 @@ final class ParentMonitor: Monitor {
             let p = pair
             // In whole seconds, so that the state does not change all the time.
             let paused = pause.left(now).map { (wallClockMs() + $0.latest) / 1000 * 1000 } ?? 0
-            return BabyState(id: id, name: p?.name ?? "", health: health, secondsSilent: watchedUntil > 0 ? Int((now - watchedUntil) / 1000) : 0, route: route,
+            return BabyState(id: id, name: p?.name ?? "", health: health, secondsSilent: watchedUntil > 0 ? Int((now - watchedUntil) / 1000) : 0, fault: fault, route: shownRoute,
                 level: talkTrack != nil ? voiceLevel : level, noisy: talkTrack == nil && gate.open, quietSince: quietSince, lastNoise: lastNoise, sounds: sounds,
                 battery: latest.bat, charging: latest.chg, micOk: micOk, stopped: stopped, outdated: outdated, videoAllowed: videoAllowed,
                 videoOn: latest.video == true, videoEpoch: videoEpoch, videoLimit: latest.lim, soundOn: latest.sound == true, hasSoundFile: hasFile, files: stored,
