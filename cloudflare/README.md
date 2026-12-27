@@ -23,7 +23,7 @@ So upload it once and leave it alone. A new upload is needed only for a change y
 
 - No relay, so nothing can cost money on the free plan. With a relay: only for phones with your key, and only up to a monthly limit below the free amount.
   If the usage cannot be read for 6 hours, the relay is off.
-- If phones cannot connect in any other way, the encrypted sound passes through the Durable Object: about 2.5 messages a second for each pair of phones, together with pings and further attempts of WebRTC, which Cloudflare counts as 450 requests an hour. The Durable Object cannot sleep meanwhile. `MESSAGES_PER_SECOND` is enough for a baby phone with three parent phones that all need this; for more, raise it to 10.
+- If phones cannot connect in any other way, the encrypted sound passes through the Durable Object: about 2 messages a second for each pair of phones, together with pings and further attempts of WebRTC, which Cloudflare counts as 360 requests an hour. The Durable Object cannot sleep meanwhile. The limits are enough for a baby phone with four parent phones that all need this.
 - Limits for each connection and each address, for size and speed of messages, and for wrong keys.
 - Other websites cannot use the connection, and the page for browsers loads nothing from elsewhere.
 - No request log. The log has only errors of the service, without addresses of phones. The part that knows who is connected runs in the EU.
@@ -120,7 +120,7 @@ Those that are not in the file can be added. A wrong value stops the service: `/
 | `RELAY_MAX_ADDRESSES` | `10000` | so many internet connections without a key can have access at the same time. When it is reached, those whose phones are not connected any more lose theirs first |
 | `RELAY_VIDEO_KBIT` | `1000` | picture of phones without a key. `0`: only sound. The app keeps to it, but nobody enforces it |
 | `MAX_CONNECTIONS`, `MAX_CONNECTIONS_PER_IP` | `5000`, `32` | |
-| `MESSAGE_BURST`, `MESSAGES_PER_SECOND` | `200`, `5` | of one connection: so many at once, and so many in the long run |
+| `MESSAGE_BURST`, `MESSAGES_PER_SECOND` | `200`, `8` | of one connection: so many at once, and so many in the long run |
 | `MESSAGE_BURST_PER_IP`, `MESSAGES_PER_SECOND_PER_IP` | `600`, `10` | the same for one address |
 | `IDLE_SECONDS` | `90` | a phone that is silent for so long is gone. Phones send something every 25 seconds, so not below 60 |
 

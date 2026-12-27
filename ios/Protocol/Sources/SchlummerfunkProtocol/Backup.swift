@@ -42,6 +42,7 @@ final class BackupAsker {
         asked.removeAll { now - $0.at > BackupAsker.freshMs }
         var s = Signal.make(Signal.ask, sid: sid, to: peer)
         s.n = n
+        s.re = lastIn
         return s
     }
 
@@ -143,6 +144,15 @@ final class BackupSender {
     /** Ids of earlier interruptions. A parent phone never uses one again, but somebody may have recorded its requests. */
     private var over = Set<String>()
     private static let mostIds = 100
+    private static let lag: Int64 = 2_000
+    private static let lagOver: Int64 = 1_000
+    /** Requests come every two seconds, so some are always on the way. */
+    private static let mostWaiting = 5
+
+    /** What the parent phone has not confirmed yet. */
+    private var sent: [(n: Int, at: Int64, sound: Bool)] = []
+    /** The connection is too slow. Everything would arrive later and later, until it is too old to count. */
+    private var lagging = false
 
     func active(_ now: Int64) -> Bool { now < until }
 
@@ -154,6 +164,8 @@ final class BackupSender {
             n = 0
             peer = ""
             over = []
+            sent = []
+            lagging = false
         }
         if signal.to != sid {
             if now - greetedAt < BackupSender.greetingPause { return .none }
@@ -161,7 +173,13 @@ final class BackupSender {
             return .greeting
         }
         if over.contains(signal.sid) || (signal.sid == peer && signal.n <= lastAsk) { return .none }
-        if signal.sid != peer && !peer.isEmpty { over.insert(peer) }
+        if signal.sid != peer {
+            if !peer.isEmpty { over.insert(peer) }
+            sent = []
+            lagging = false
+        }
+        sent.removeAll { $0.n <= (signal.re ?? Int.max) }
+        lagging = sent.first.map { now - $0.at > (lagging ? BackupSender.lagOver : BackupSender.lag) } ?? false
         peer = signal.sid
         lastAsk = signal.n
         until = now + BackupSender.patience
@@ -170,11 +188,16 @@ final class BackupSender {
 
     func greeting(_ ask: Signal) -> Signal { message(ask.sid, ask.n) }
 
-    /** `packets`: see `OpusPackets`. `adpcm`: they are not Opus, but `Adpcm`. */
-    func sound(_ live: [Live], _ packets: Data?, adpcm: Bool = false) -> Signal {
+    /**
+     * `packets`: see `OpusPackets`. `adpcm`: they are not Opus, but `Adpcm`. If the connection cannot keep up they are left out for
+     * a moment: rather gaps than sound that arrives too late. The rest is small and must arrive.
+     */
+    func sound(_ now: Int64, _ live: [Live], _ packets: Data?, adpcm: Bool = false) -> Signal {
+        let data = lagging || sent.filter { $0.sound }.count >= BackupSender.mostWaiting ? nil : packets?.base64EncodedString()
         var s = message(peer, lastAsk)
         s.live = live
-        if adpcm { s.adpcm = packets?.base64EncodedString() } else { s.opus = packets?.base64EncodedString() }
+        if adpcm { s.adpcm = data } else { s.opus = data }
+        sent.append((n: s.n, at: now, sound: data != nil))
         return s
     }
 

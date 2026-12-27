@@ -215,7 +215,10 @@ class ParentMonitor(
     override fun onReachable(id: String) { babies[id]?.link?.onReachable(SystemClock.elapsedRealtime()) }
     override fun onNetworkChange(now: Long) = babies.values.forEach { it.link.onNetworkChange(now) }
 
-    override fun onIceServers() = babies.values.forEach { it.session?.setServers(signaling.iceServers(it.id)) }
+    override fun onIceServers() = babies.values.forEach {
+        it.session?.setServers(signaling.iceServers(it.id))
+        it.link.onChance(SystemClock.elapsedRealtime())
+    }
 
     override fun onSettings(settings: Settings) {
         babies.values.forEach { it.applyVolume() }
@@ -601,6 +604,7 @@ class ParentMonitor(
             val backup = if (micOk && backupBeat > 0) minOf(backupBeat, backupPlayer?.decodedAt ?: 0) else backupBeat
             val last = maxOf(heard, backup)
             if (last > 0) watch.alive(maxOf(last, watchedUntil)).also { watchedUntil = maxOf(last, watchedUntil) }
+            link.calm = asker.active && backup > 0 && now - backup < ParentLink.ALIVE_MS
             if (session == null && now - resetAt > 5_000) link.start(now) // it could not be created
             else link.tick(now, alive)
             val old = health

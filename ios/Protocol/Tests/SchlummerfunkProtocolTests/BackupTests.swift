@@ -26,27 +26,27 @@ final class BackupTests: XCTestCase {
             now += 1000
             if let ask = asker.tick(now) { XCTAssertEqual(.sound, sender.onAsk(now, ask)) }
             XCTAssertTrue(sender.active(now))
-            let s = sender.sound([level], Data([0, 1, 5]))
+            let s = sender.sound(now, [level], Data([0, 1, 5]))
             XCTAssertTrue(asker.accepts(now, s))
             XCTAssertFalse(asker.accepts(now, s), "the copy through the LAN")
         }
         asker.stop()
         XCTAssertNil(asker.tick(now + 5000))
         XCTAssertFalse(sender.active(now + BackupSender.patience))
-        XCTAssertFalse(asker.accepts(now, sender.sound([], nil)), "late sound after the end")
+        XCTAssertFalse(asker.accepts(now, sender.sound(now, [], nil)), "late sound after the end")
     }
 
     func testOldSoundIsRefused() throws {
         let now = try connect(1000)
-        let recorded = sender.sound([level], Data([0, 1, 5]))
+        let recorded = sender.sound(now, [level], Data([0, 1, 5]))
         XCTAssertFalse(asker.accepts(now + BackupAsker.freshMs + 200, recorded), "held back for too long")
-        XCTAssertTrue(asker.accepts(now + 5000, sender.sound([], nil)))
+        XCTAssertTrue(asker.accepts(now + 5000, sender.sound(now, [], nil)))
         XCTAssertFalse(asker.accepts(now + 5000, recorded), "an older one after a newer one")
         // The next night.
         asker.stop()
         _ = try connect(100_000)
         XCTAssertFalse(asker.accepts(100_400, recorded))
-        var strange = sender.sound([], nil)
+        var strange = sender.sound(100_400, [], nil)
         strange.re = nil
         XCTAssertFalse(asker.accepts(100_400, strange), "without a request")
         strange.re = 99
@@ -110,6 +110,23 @@ final class BackupTests: XCTestCase {
         XCTAssertFalse(watch.failed(127_000), "plays again")
     }
 
+    func testSlowLineLeavesOutSound() throws {
+        var now = try connect(1000)
+        func sends() -> Bool { sender.sound(now, [level], Data([0, 1, 5])).opus != nil }
+        let first = sender.sound(now, [level], Data([0, 1, 5]))
+        XCTAssertNotNil(first.opus)
+        XCTAssertTrue(asker.accepts(now, first))
+        for _ in 0..<2 { now += 1000; XCTAssertTrue(sends()) }
+        now += 1500
+        XCTAssertEqual(.sound, sender.onAsk(now, try XCTUnwrap(asker.tick(now)))) // confirms only the first one
+        XCTAssertFalse(sends(), "too far behind")
+        now += 2000
+        XCTAssertTrue(asker.accepts(now, sender.sound(now, [level], nil)), "all of it has arrived")
+        XCTAssertEqual(.sound, sender.onAsk(now, try XCTUnwrap(asker.tick(now))))
+        for _ in 0..<5 { XCTAssertTrue(sends()) }
+        XCTAssertFalse(sends(), "no answer for a while")
+    }
+
     func testBabyPhoneStartsAgain() throws {
         let now = try connect(1000)
         let fresh = BackupSender()
@@ -117,7 +134,7 @@ final class BackupTests: XCTestCase {
         XCTAssertEqual(.greeting, fresh.onAsk(now + 2000, ask))
         XCTAssertTrue(asker.accepts(now + 2100, fresh.greeting(ask)))
         XCTAssertEqual(.sound, fresh.onAsk(now + 2200, try XCTUnwrap(asker.tick(now + 2200))))
-        XCTAssertTrue(asker.accepts(now + 2300, fresh.sound([level], nil)))
+        XCTAssertTrue(asker.accepts(now + 2300, fresh.sound(now + 2300, [level], nil)))
     }
 
     func testLevelsKeepTheirDistance() {
@@ -143,7 +160,7 @@ final class BackupTests: XCTestCase {
         let large = try XCTUnwrap(OpusPackets.join(Array(repeating: Data(repeating: 1, count: 1275), count: 150)))
         XCTAssertLessThanOrEqual(large.count, 36_000, "fits into a message")
         let key = PairKeys(Data(repeating: 3, count: 32))
-        let sealed = key.seal(BackupSender().sound(Array(repeating: level, count: 20), large), sender: .baby, topic: key.lanTopic)
+        let sealed = key.seal(BackupSender().sound(0, Array(repeating: level, count: 20), large), sender: .baby, topic: key.lanTopic)
         XCTAssertLessThan(Frame(t: "msg", topic: key.lanTopic, data: sealed).encode().utf8.count, 64 * 1024)
         let opened = try XCTUnwrap(key.open(sealed, sender: .baby, topic: key.lanTopic))
         XCTAssertEqual(large.base64EncodedString(), opened.opus)
@@ -163,7 +180,7 @@ final class BackupTests: XCTestCase {
         let all = tone(48_000)
         let e = Adpcm.Encoder()
         let packets = stride(from: 0, to: all.count, by: OpusPackets.frame).map { e.encode(Array(all[$0..<$0 + OpusPackets.frame])) }
-        let message = sender.sound([], OpusPackets.join(packets), adpcm: true)
+        let message = sender.sound(0, [], OpusPackets.join(packets), adpcm: true)
         XCTAssertNil(message.opus)
         let d = Adpcm.Decoder()
         var heard: [Float] = []

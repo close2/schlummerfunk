@@ -60,16 +60,20 @@ the envelope, so the server cannot get between the devices.
 
 ## Emergency path
 
-If the parent phone has received no sound over WebRTC for 6 seconds, it asks for it in the envelope, through LAN and server. It goes on trying to repair the session.
-It ends the emergency path by no longer asking, but only after WebRTC has worked steadily for 8 seconds: single packets that get through must not switch it off.
+If the parent phone has received no sound over WebRTC for 6 seconds, it asks for it in the envelope, through LAN and server. It goes on trying to repair the session, after three
+attempts in vain only once a minute, or when something has changed (network, servers, the baby phone came back). It ends the emergency path by no longer asking, but only after WebRTC has worked steadily for 8 seconds: single packets that get through must not switch it off.
 
-1. parent → baby `ask`, every 2 seconds: `sid` is a random id for this interruption, `n` counts from 1, `to` is the `sid` of the baby phone's `snd`, missing until it is known.
+1. parent → baby `ask`, every 2 seconds: `sid` is a random id for this interruption, `n` counts from 1, `to` is the `sid` of the baby phone's `snd`, missing until it is known,
+   `re` is the highest `n` of the `snd` messages that have arrived.
 2. If `to` is not the current id, the baby phone answers with one `snd` without content (at most two per second). So a recorded `ask` switches nothing on. The parent then asks again at once.
    As soon as another `sid` asks validly, the one before is refused for good.
 3. baby → parent `snd`, every second until 8 seconds after the last valid `ask`: `sid` (another id after every pause), `to`, `n` counts, `re` is the `n` of the last `ask`,
    `live`: list of the messages that the `live` channel would carry, oldest first, `opus`: base64 of Opus packets, each with its length before it (2 bytes, big endian).
    Every packet has 20 ms, one channel; at most 100 in a message. A phone without an encoder for Opus (some with Android 10) sends `adpcm` instead: the same with packets of
    163 bytes, IMA ADPCM with 16 kHz: first sample (2 bytes, big endian), index of the step (1 byte), then 4 bits for each of the 320 samples, the earlier one in the higher bits.
+
+If the oldest `snd` that `re` does not confirm is more than 2 seconds old, or five with sound are not confirmed, the connection is too slow. The baby phone then leaves out
+the sound, but not `live`, until it has caught up: everything would arrive too late otherwise.
 
 The parent drops a `snd` whose `n` has not grown, or whose `re` names no `ask` of the last 8 seconds: a recorded or late message must not look like a quiet baby.
 Both check `n` themselves, because these messages would push others out of the list of known (`sid`, `n`).

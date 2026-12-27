@@ -81,7 +81,7 @@ Written from the headers of the WebRTC build and Apple's documentation, never ru
 - That the parent phone needs no microphone permission until “Hold to talk”, and that talking works.
 - Picture, light, front camera, motion alert; what happens to the picture when the baby phone is locked.
 - Local network: the permission question, finding each other without internet.
-- The emergency path: block UDP in the router, or use two networks without a relay. Sound must arrive about a second late in both roles, also behind the lock screen.
+- The emergency path: block UDP in the router, or use two networks without a relay. Sound must arrive about a second late in both roles, also behind the lock screen. Connect headphones and take them off again; during a phone call the alarm must say that this phone cannot play, and afterwards the sound must return.
 - Alarm tones, their volume, the alarm with headphones connected, the message after the app was stopped.
 - Night light: the baby phone glows red without waking anybody, and the brightness of the screen is as before afterwards. The parent's night screen brightens slowly.
 - A browser or TV at `https://<server>/watch` (needs the server of version 0.1.13): scan its code with the baby phone, picture and sound arrive, parent phones go on undisturbed.

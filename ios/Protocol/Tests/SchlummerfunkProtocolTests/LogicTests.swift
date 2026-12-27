@@ -101,6 +101,25 @@ final class LogicTests: XCTestCase {
         XCTAssertEqual(.connected, w.link.state)
     }
 
+    func testNoHurryWhileTheEmergencyPathWorks() {
+        let w = World()
+        w.mediaPath = false
+        w.link.calm = true
+        w.link.start(w.now); w.run(10 * 60_000)
+        XCTAssertTrue((10...13).contains(w.hellos.count), "\(w.hellos.count)")
+        w.link.onFailed(w.now); w.run(1000)
+        XCTAssertTrue((10...13).contains(w.hellos.count), "a failure is no reason to hurry")
+        w.mediaPath = true
+        w.run(5000)
+        w.link.onChance(w.now); w.run(5000)
+        XCTAssertEqual(.connected, w.link.state, "a relay, for example")
+        w.mediaPath = false; w.sessionWorks = false
+        w.run(80_000)
+        w.link.calm = false; w.mediaPath = true
+        w.run(25_000)
+        XCTAssertEqual(.connected, w.link.state, "the emergency path is gone as well")
+    }
+
     func testByeStartsOverAtOnce() {
         let w = World()
         w.link.start(w.now); w.run(5000)

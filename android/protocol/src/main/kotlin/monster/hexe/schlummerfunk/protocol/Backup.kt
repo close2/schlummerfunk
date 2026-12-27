@@ -91,7 +91,7 @@ class BackupAsker {
         n++
         asked.addLast(n to now)
         while (now - asked.first().second > FRESH_MS) asked.removeFirst()
-        return Signal(Signal.ASK, PROTOCOL_VERSION, PROTOCOL_MIN_VERSION, sid, peer, n)
+        return Signal(Signal.ASK, PROTOCOL_VERSION, PROTOCOL_MIN_VERSION, sid, peer, n, re = lastIn)
     }
 
     /**
@@ -138,6 +138,12 @@ class BackupSender {
     /** Ids of earlier interruptions. A parent phone never uses one again, but somebody may have recorded its requests. */
     private val over = HashSet<String>()
 
+    private class Sent(val n: Int, val at: Long, val sound: Boolean)
+    /** What the parent phone has not confirmed yet. */
+    private val sent = ArrayDeque<Sent>()
+    /** The connection is too slow. Everything would arrive later and later, until it is too old to count. */
+    private var lagging = false
+
     fun active(now: Long): Boolean = now < until
 
     /** What the request deserves: nothing, one message that only tells our id, or sound for the next seconds. */
@@ -148,6 +154,8 @@ class BackupSender {
             n = 0
             peer = ""
             over.clear()
+            sent.clear()
+            lagging = false
         }
         if (signal.to != sid) {
             if (now - greetedAt < GREETING_PAUSE) return Reply.NONE
@@ -155,7 +163,13 @@ class BackupSender {
             return Reply.GREETING
         }
         if (signal.sid in over || signal.sid == peer && signal.n <= lastAsk) return Reply.NONE
-        if (signal.sid != peer && peer.isNotEmpty()) over += peer
+        if (signal.sid != peer) {
+            if (peer.isNotEmpty()) over += peer
+            sent.clear()
+            lagging = false
+        }
+        while (sent.isNotEmpty() && sent.first().n <= (signal.re ?: Int.MAX_VALUE)) sent.removeFirst()
+        lagging = sent.isNotEmpty() && now - sent.first().at > if (lagging) LAG_OVER else LAG
         peer = signal.sid
         lastAsk = signal.n
         until = now + PATIENCE
@@ -164,9 +178,15 @@ class BackupSender {
 
     fun greeting(ask: Signal): Signal = message(ask.sid, ask.n)
 
-    /** [packets]: see [OpusPackets]. [adpcm]: they are not Opus, but [Adpcm]. */
-    fun sound(live: List<Live>, packets: ByteArray?, adpcm: Boolean = false): Signal = message(peer, lastAsk).copy(live = live,
-        opus = packets?.toBase64().takeUnless { adpcm }, adpcm = packets?.toBase64().takeIf { adpcm })
+    /**
+     * [packets]: see [OpusPackets]. [adpcm]: they are not Opus, but [Adpcm]. If the connection cannot keep up they are left out for
+     * a moment: rather gaps than sound that arrives too late. The rest is small and must arrive.
+     */
+    fun sound(now: Long, live: List<Live>, packets: ByteArray?, adpcm: Boolean = false): Signal {
+        val data = if (lagging || sent.count { it.sound } >= MOST_WAITING) null else packets?.toBase64()
+        return message(peer, lastAsk).copy(live = live, opus = data.takeUnless { adpcm }, adpcm = data.takeIf { adpcm })
+            .also { sent.addLast(Sent(it.n, now, data != null)) }
+    }
 
     private fun message(to: String, re: Int) = Signal(Signal.SOUND, PROTOCOL_VERSION, PROTOCOL_MIN_VERSION, sid, to, ++n, re = re)
 
@@ -174,6 +194,10 @@ class BackupSender {
         const val PATIENCE = 8_000L
         const val GREETING_PAUSE = 500L
         private const val MOST_IDS = 100
+        private const val LAG = 2_000L
+        private const val LAG_OVER = 1_000L
+        /** Requests come every two seconds, so some are always on the way. */
+        private const val MOST_WAITING = 5
     }
 }
 
