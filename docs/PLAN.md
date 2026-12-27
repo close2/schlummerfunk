@@ -25,7 +25,7 @@ on the router (opt-in), relay (with the server owner's key, or open for everybod
 Retrying never stops; the longest pause is 15 seconds. Pauses before connecting to a server are random, so that not all phones return at once.
 
 If WebRTC does not get through for 6 seconds, for example in a network without UDP and without a relay, the sound takes an **emergency path**: Opus in the encrypted messages
-that otherwise set up the connection, over server and LAN. It is about a second late and needs 50 kbit/s. No picture, no talking, no remote control. The parent phone
+that otherwise set up the connection, over server and LAN. It is about a second late and needs 50 kbit/s (120 if a phone with Android 10 has no encoder for Opus). No picture, no talking, no remote control. The parent phone
 says so, and changes back when WebRTC has worked steadily for 8 seconds. Every message proves that it is new, so a server cannot play an old quiet night to the parents.
 
 ## Alarms on the parent phone

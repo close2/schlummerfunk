@@ -164,8 +164,9 @@ class BackupSender {
 
     fun greeting(ask: Signal): Signal = message(ask.sid, ask.n)
 
-    /** [opus]: see [OpusPackets]. */
-    fun sound(live: List<Live>, opus: ByteArray?): Signal = message(peer, lastAsk).copy(live = live, opus = opus?.toBase64())
+    /** [packets]: see [OpusPackets]. [adpcm]: they are not Opus, but [Adpcm]. */
+    fun sound(live: List<Live>, packets: ByteArray?, adpcm: Boolean = false): Signal = message(peer, lastAsk).copy(live = live,
+        opus = packets?.toBase64().takeUnless { adpcm }, adpcm = packets?.toBase64().takeIf { adpcm })
 
     private fun message(to: String, re: Int) = Signal(Signal.SOUND, PROTOCOL_VERSION, PROTOCOL_MIN_VERSION, sid, to, ++n, re = re)
 

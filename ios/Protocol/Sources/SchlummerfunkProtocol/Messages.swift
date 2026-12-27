@@ -44,6 +44,8 @@ struct Signal: Codable, Equatable {
     var live: [Live]?
     /** Of `sound`: base64 of `OpusPackets`. */
     var opus: String?
+    /** Of `sound`, instead of `opus`: the same with packets of `Adpcm`. */
+    var adpcm: String?
 
     var compatible: Bool { v >= PROTOCOL_MIN_VERSION && min <= PROTOCOL_VERSION }
 
@@ -64,7 +66,7 @@ extension Signal {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.init(k: c.get(.k) ?? "", v: c.get(.v) ?? 0, min: c.get(.min) ?? 0, sid: c.get(.sid) ?? "", to: c.get(.to), n: c.get(.n) ?? 0,
             name: c.get(.name), re: c.get(.re), sdp: c.get(.sdp), cand: c.get(.cand), mid: c.get(.mid), mline: c.get(.mline),
-            pub: c.get(.pub), why: c.get(.why), live: c.get(.live), opus: c.get(.opus))
+            pub: c.get(.pub), why: c.get(.why), live: c.get(.live), opus: c.get(.opus), adpcm: c.get(.adpcm))
     }
 }
 

@@ -1,6 +1,6 @@
 import AVFoundation
 
-/** Baby phone: turns what the microphone hears into Opus for the emergency path. */
+/** Baby phone: turns what the microphone hears into Opus for the emergency path, or into `Adpcm` if Opus fails. */
 final class BackupEncoder {
     private let lock = NSLock()
     private let queue = DispatchQueue(label: "backup-encoder", qos: .userInitiated)
@@ -10,7 +10,10 @@ final class BackupEncoder {
     private var cutter: FrameCutter?
     // On the queue only.
     private var codec: OpusEncoder?
-    private var failedAt: Int64 = 0
+    private let adpcm = Adpcm.Encoder()
+    private var failed = false
+    /** What is in the packets. */
+    private var plain = false
 
     func start() {
         lock.lock(); defer { lock.unlock() }
@@ -18,7 +21,10 @@ final class BackupEncoder {
         active = true
         packets = []
         cutter = FrameCutter { [weak self] in self?.add($0) }
-        queue.async { self.codec = nil }
+        queue.async {
+            self.codec = nil
+            self.failed = false
+        }
     }
 
     func stop() {
@@ -41,28 +47,30 @@ final class BackupEncoder {
     }
 
     private func encode(_ frame: [Float]) {
-        var new: [Data]?
-        if codec != nil || failedAt == 0 || monotonicMs() - failedAt > 2_000 {
-            if codec == nil { codec = OpusEncoder() }
-            new = codec?.encode(frame)
-            if new == nil {
-                Diag.log("backup encoder failed")
-                codec = nil
-                failedAt = monotonicMs()
-            }
+        if codec == nil && !failed { codec = OpusEncoder() }
+        var new = failed ? nil : codec?.encode(frame)
+        if new == nil {
+            if !failed { Diag.log("backup encoder failed") }
+            failed = true
+            codec = nil
+            new = [adpcm.encode(frame)]
         }
         lock.lock(); defer { lock.unlock() }
         waiting -= 1
         if !active { return }
+        if plain != failed {
+            plain = failed
+            packets = []
+        }
         packets += new ?? []
         if packets.count > OpusPackets.maxPackets { packets.removeFirst(packets.count - OpusPackets.maxPackets) }
     }
 
-    /** Everything since the last call, see OpusPackets. Nil: the microphone or the encoder delivers nothing. */
-    func take() -> Data? {
+    /** Everything since the last call, see OpusPackets. Nil: the microphone delivers nothing. */
+    func take() -> (packets: Data?, adpcm: Bool) {
         lock.lock(); defer { lock.unlock() }
         defer { packets = [] }
-        return OpusPackets.join(packets)
+        return (OpusPackets.join(packets), plain)
     }
 }
 
@@ -76,6 +84,7 @@ final class BackupPlayer {
     private let node = AVAudioPlayerNode()
     private let format = AVAudioFormat(standardFormatWithSampleRate: Double(OpusPackets.rate), channels: 1)
     private let decoder = OpusDecoder()
+    private let adpcm = Adpcm.Decoder()
     private let onPlayed: () -> Void
     /** What the audio system still has to play, oldest first. */
     private var waiting: [[Float]] = []
@@ -113,11 +122,11 @@ final class BackupPlayer {
         engine.stop()
     }
 
-    func add(_ packets: [Data]) {
+    func add(_ packets: [Data], adpcm plain: Bool) {
         if packets.isEmpty || !ready() { return }
         if waitingMs > BackupPlayer.lateMs { catchUp() }
         var samples: [Float] = []
-        for p in packets { samples += decoder?.decode(p) ?? [] }
+        for p in packets { samples += (plain ? adpcm.decode(p) : decoder?.decode(p)) ?? [] }
         if samples.isEmpty { return }
         if waiting.isEmpty { schedule([Float](repeating: 0, count: OpusPackets.rate / 1000 * BackupPlayer.cushionMs)) }
         for i in samples.indices { samples[i] = min(max(samples[i] * gain, -1), 1) }

@@ -68,7 +68,8 @@ It ends the emergency path by no longer asking, but only after WebRTC has worked
    As soon as another `sid` asks validly, the one before is refused for good.
 3. baby → parent `snd`, every second until 8 seconds after the last valid `ask`: `sid` (another id after every pause), `to`, `n` counts, `re` is the `n` of the last `ask`,
    `live`: list of the messages that the `live` channel would carry, oldest first, `opus`: base64 of Opus packets, each with its length before it (2 bytes, big endian).
-   Every packet has 20 ms, one channel; at most 100 in a message.
+   Every packet has 20 ms, one channel; at most 100 in a message. A phone without an encoder for Opus (some with Android 10) sends `adpcm` instead: the same with packets of
+   163 bytes, IMA ADPCM with 16 kHz: first sample (2 bytes, big endian), index of the step (1 byte), then 4 bits for each of the 320 samples, the earlier one in the higher bits.
 
 The parent drops a `snd` whose `n` has not grown, or whose `re` names no `ask` of the last 8 seconds: a recorded or late message must not look like a quiet baby.
 Both check `n` themselves, because these messages would push others out of the list of known (`sid`, `n`).

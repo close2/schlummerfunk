@@ -10,59 +10,78 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import monster.hexe.schlummerfunk.protocol.Adpcm
 import monster.hexe.schlummerfunk.protocol.FrameCutter
 import monster.hexe.schlummerfunk.protocol.OpusPackets
 
 private const val MIME = "audio/opus"
 private const val WAIT_US = 10_000L
 
-/** Baby phone: turns what the microphone hears into Opus for the emergency path. Has its own thread, because Android's codecs may block. */
+/** Baby phone: turns what the microphone hears into Opus for the emergency path. Has its own thread, because Android's codecs may block.
+ * If there is no such codec, or it fails, [Adpcm] does the work. */
 class BackupEncoder {
     @Volatile private var running = true
     private val frames = LinkedBlockingQueue<ShortArray>(OpusPackets.MAX_PACKETS)
     private val packets = ArrayDeque<ByteArray>()
+    private var plain = false // guarded by packets
     private val cutter = FrameCutter { frames.offer(it) }
     private val thread = Thread(::run, "backup-encoder").apply { start() }
 
     @Synchronized
     fun onSamples(pcm: ByteArray, rate: Int, channels: Int) = cutter.onSamples(pcm, rate, channels)
 
-    /** Everything since the last call, see [OpusPackets]. Null: the microphone or the encoder delivers nothing. */
-    fun take(): ByteArray? = synchronized(packets) { OpusPackets.join(packets.toList()).also { packets.clear() } }
+    /** Everything since the last call, see [OpusPackets], and whether it is [Adpcm]. Null: the microphone delivers nothing. */
+    fun take(): Pair<ByteArray?, Boolean> = synchronized(packets) { (OpusPackets.join(packets.toList()) to plain).also { packets.clear() } }
+
+    private fun add(packet: ByteArray) = synchronized(packets) {
+        packets.addLast(packet)
+        if (packets.size > OpusPackets.MAX_PACKETS) packets.removeFirst()
+    }
 
     private fun run() {
-        while (running) {
-            var codec: MediaCodec? = null
-            try {
-                codec = MediaCodec.createEncoderByType(MIME)
-                val format = MediaFormat.createAudioFormat(MIME, OpusPackets.RATE, 1)
-                format.setInteger(MediaFormat.KEY_BIT_RATE, OpusPackets.BITRATE)
-                codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-                codec.start()
-                val info = MediaCodec.BufferInfo()
-                var time = 0L
-                while (running) {
-                    // One frame in each buffer, so that there is one packet in each buffer that comes out.
-                    frames.poll(100, TimeUnit.MILLISECONDS)?.let { frame ->
-                        var index = -1
-                        while (running && index < 0) {
-                            index = codec.dequeueInputBuffer(WAIT_US)
-                            if (index < 0) drain(codec, info)
-                        }
-                        if (index < 0) return@let
-                        val buffer = codec.getInputBuffer(index)!!
-                        buffer.clear()
-                        buffer.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().put(frame)
-                        codec.queueInputBuffer(index, 0, frame.size * 2, time, 0)
-                        time += 20_000
-                    }
-                    drain(codec, info)
-                }
-            } catch (e: Exception) { // also CodecException and InterruptedException
-                Diag.log("backup encoder: $e")
-                if (running) try { Thread.sleep(2000) } catch (_: InterruptedException) { }
-            } finally { try { codec?.release() } catch (_: RuntimeException) { } }
+        try {
+            opus()
+        } catch (e: Exception) { // also CodecException and InterruptedException
+            if (!running) return
+            Diag.log("backup encoder: $e")
         }
+        synchronized(packets) {
+            packets.clear()
+            plain = true
+        }
+        val adpcm = Adpcm.Encoder()
+        try {
+            while (running) frames.poll(100, TimeUnit.MILLISECONDS)?.let { add(adpcm.encode(it)) }
+        } catch (_: InterruptedException) { }
+    }
+
+    private fun opus() {
+        val codec = MediaCodec.createEncoderByType(MIME)
+        try {
+            val format = MediaFormat.createAudioFormat(MIME, OpusPackets.RATE, 1)
+            format.setInteger(MediaFormat.KEY_BIT_RATE, OpusPackets.BITRATE)
+            codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            codec.start()
+            val info = MediaCodec.BufferInfo()
+            var time = 0L
+            while (running) {
+                // One frame in each buffer, so that there is one packet in each buffer that comes out.
+                frames.poll(100, TimeUnit.MILLISECONDS)?.let { frame ->
+                    var index = -1
+                    while (running && index < 0) {
+                        index = codec.dequeueInputBuffer(WAIT_US)
+                        if (index < 0) drain(codec, info)
+                    }
+                    if (index < 0) return
+                    val buffer = codec.getInputBuffer(index)!!
+                    buffer.clear()
+                    buffer.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().put(frame)
+                    codec.queueInputBuffer(index, 0, frame.size * 2, time, 0)
+                    time += 20_000
+                }
+                drain(codec, info)
+            }
+        } finally { try { codec.release() } catch (_: RuntimeException) { } }
     }
 
     private fun drain(codec: MediaCodec, info: MediaCodec.BufferInfo) {
@@ -73,10 +92,7 @@ class BackupEncoder {
             if (info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
                 val packet = ByteArray(info.size)
                 codec.getOutputBuffer(index)!!.apply { position(info.offset); get(packet) }
-                synchronized(packets) {
-                    packets.addLast(packet)
-                    if (packets.size > OpusPackets.MAX_PACKETS) packets.removeFirst()
-                }
+                add(packet)
             }
             codec.releaseOutputBuffer(index, false)
         }
@@ -96,13 +112,14 @@ class BackupPlayer(private val onPlayed: () -> Unit) {
     /** When sound was last unpacked successfully. Before that it does not count as heard. */
     @Volatile var decodedAt = 0L
         private set
-    private val waiting = LinkedBlockingQueue<ByteArray>()
+    private class Packet(val data: ByteArray, val adpcm: Boolean)
+    private val waiting = LinkedBlockingQueue<Packet>()
     private val thread = Thread(::run, "backup-player").apply { start() }
 
-    fun add(packets: List<ByteArray>) {
+    fun add(packets: List<ByteArray>, adpcm: Boolean) {
         // After a stall everything arrives at once. Rather a gap than being late for the rest of the night.
         if (waiting.size > LATE) while (waiting.size > CUSHION * 5) waiting.poll()
-        waiting.addAll(packets)
+        packets.forEach { waiting.add(Packet(it, adpcm)) }
     }
 
     private fun run() {
@@ -138,6 +155,13 @@ class BackupPlayer(private val onPlayed: () -> Unit) {
         var time = 0L
         var channels = 1
         var starved = true
+        val adpcm = Adpcm.Decoder()
+        fun play(size: Int, sample: (Int) -> Short) {
+            if (size == 0) return
+            val g = gain
+            decodedAt = SystemClock.elapsedRealtime()
+            write(track, ShortArray(size) { (sample(it) * g).toInt().coerceIn(-32768, 32767).toShort() })
+        }
         fun drain() {
             while (true) {
                 val index = codec.dequeueOutputBuffer(info, 0)
@@ -145,12 +169,9 @@ class BackupPlayer(private val onPlayed: () -> Unit) {
                 if (index == MediaCodec.INFO_TRY_AGAIN_LATER) return
                 if (index < 0) continue
                 val sound = codec.getOutputBuffer(index)!!.apply { position(info.offset); limit(info.offset + info.size) }.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
-                val g = gain
-                val pcm = ShortArray(sound.remaining() / channels) { (sound.get(it * channels) * g).toInt().coerceIn(-32768, 32767).toShort() }
+                val pcm = ShortArray(sound.remaining() / channels) { sound.get(it * channels) }
                 codec.releaseOutputBuffer(index, false)
-                if (pcm.isEmpty()) continue
-                decodedAt = SystemClock.elapsedRealtime()
-                write(track, pcm)
+                play(pcm.size, pcm::get)
             }
         }
         while (running) {
@@ -165,6 +186,10 @@ class BackupPlayer(private val onPlayed: () -> Unit) {
             // Messages do not arrive evenly. This much delay hides it.
             if (starved) repeat(CUSHION) { write(track, silence) }
             starved = false
+            if (packet.adpcm) {
+                adpcm.decode(packet.data)?.let { play(it.size, it::get) }
+                continue
+            }
             var index = -1
             while (running && index < 0) {
                 index = codec.dequeueInputBuffer(WAIT_US)
@@ -173,8 +198,8 @@ class BackupPlayer(private val onPlayed: () -> Unit) {
             if (index < 0) return
             val buffer = codec.getInputBuffer(index)!!
             buffer.clear()
-            val size = if (packet.size <= buffer.capacity()) packet.size else 0 // no packet of ours is that large
-            buffer.put(packet, 0, size)
+            val size = if (packet.data.size <= buffer.capacity()) packet.data.size else 0 // no packet of ours is that large
+            buffer.put(packet.data, 0, size)
             codec.queueInputBuffer(index, 0, size, time, 0)
             time += 20_000
             drain()

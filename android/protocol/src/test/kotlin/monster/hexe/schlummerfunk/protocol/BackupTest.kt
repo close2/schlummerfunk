@@ -156,6 +156,31 @@ class BackupTest {
         assertEquals(large.toBase64(), key.open(sealed, Role.BABY, key.lanTopic)!!.opus)
     }
 
+    @Test fun soundWithoutOpus() {
+        // The same numbers as on the iPhone.
+        val encoder = Adpcm.Encoder()
+        var hash = 0L
+        repeat(3) { f ->
+            val packet = encoder.pack(ShortArray(Adpcm.SAMPLES) { ((f * 320 + it) * 7919 % 20001 - 10000).toShort() })
+            for (b in packet) hash = (hash * 31 + (b.toInt() and 0xff)) % 1_000_000_007
+        }
+        assertEquals(150737887L, hash)
+
+        val tone = ShortArray(48_000) { (sin(2 * PI * 440 * it / 48_000) * 10_000).toInt().toShort() }
+        val e = Adpcm.Encoder()
+        val packets = tone.toList().chunked(OpusPackets.FRAME) { e.encode(it.toShortArray()) }
+        val message = sender.sound(emptyList(), OpusPackets.join(packets), adpcm = true)
+        assertNull(message.opus)
+        val d = Adpcm.Decoder()
+        val heard = OpusPackets.decode(message.adpcm!!).flatMap { d.decode(it)!!.toList() }
+        assertEquals(tone.size, heard.size)
+        assertTrue(heard.zipWithNext().count { (a, b) -> a < 0 && b >= 0 } in 438..441)
+        assertTrue("${heard.max()}", heard.drop(4800).max() in 9000..11_000)
+        assertNull(Adpcm.unpack(ByteArray(10)))
+        assertNull("no such step", Adpcm.unpack(ByteArray(Adpcm.PACKET).also { it[2] = 89 }))
+        assertNull(Adpcm.unpack(ByteArray(Adpcm.PACKET).also { it[2] = -1 }))
+    }
+
     @Test fun framesOfAnyRate() {
         for ((rate, channels) in listOf(48000 to 1, 48000 to 2, 44100 to 1, 16000 to 1, 96000 to 1)) {
             val frames = mutableListOf<ShortArray>()

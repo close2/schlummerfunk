@@ -522,7 +522,7 @@ final class ParentMonitor: Monitor {
             if !signal.compatible || !asker.accepts(now, signal) { return }
             signalAt = now
             let all = (signal.live ?? []).prefix(ParentMonitor.maxLive)
-            let packets = signal.opus.map(OpusPackets.decode) ?? []
+            let packets = (signal.opus ?? signal.adpcm).map(OpusPackets.decode) ?? []
             if !packets.isEmpty && backupPlayer == nil {
                 let played = backupPlayedAt
                 backupPlayer = BackupPlayer { played.set(monotonicMs()) }
@@ -534,7 +534,7 @@ final class ParentMonitor: Monitor {
             let levels = all.filter { $0.k == Live.level }
             for (at, l) in zip(asker.levelTimes(now, count: levels.count), levels) { onLive(l, at) }
             applyVolume()
-            backupPlayer?.add(packets)
+            backupPlayer?.add(packets, adpcm: signal.opus == nil)
         }
 
         func onSignal(_ signal: Signal) {

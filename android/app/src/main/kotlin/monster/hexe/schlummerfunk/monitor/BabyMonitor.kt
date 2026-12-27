@@ -334,8 +334,8 @@ class BabyMonitor(
         if (served.isEmpty()) return
         val live = listOf(heartbeat(mic.status())) + recentLevels
         recentLevels.clear()
-        val opus = encoder?.take()
-        for (id in served) backups[id]?.let { signaling.send(id, it.sound(live, opus)) }
+        val (packets, adpcm) = encoder?.take() ?: (null to false)
+        for (id in served) backups[id]?.let { signaling.send(id, it.sound(live, packets, adpcm)) }
     }
 
     private fun heartbeat(status: MicMeter.Status) = Live(Live.HEARTBEAT, beat, power.percent, power.charging, power.hot,

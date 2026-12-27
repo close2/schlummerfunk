@@ -170,11 +170,11 @@ final class BackupSender {
 
     func greeting(_ ask: Signal) -> Signal { message(ask.sid, ask.n) }
 
-    /** `opus`: see `OpusPackets`. */
-    func sound(_ live: [Live], _ opus: Data?) -> Signal {
+    /** `packets`: see `OpusPackets`. `adpcm`: they are not Opus, but `Adpcm`. */
+    func sound(_ live: [Live], _ packets: Data?, adpcm: Bool = false) -> Signal {
         var s = message(peer, lastAsk)
         s.live = live
-        s.opus = opus?.base64EncodedString()
+        if adpcm { s.adpcm = packets?.base64EncodedString() } else { s.opus = packets?.base64EncodedString() }
         return s
     }
 

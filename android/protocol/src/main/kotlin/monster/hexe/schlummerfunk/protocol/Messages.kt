@@ -41,6 +41,8 @@ data class Signal(
     val live: List<Live>? = null,
     /** Of [SOUND]: base64 of [OpusPackets]. */
     val opus: String? = null,
+    /** Of [SOUND], instead of [opus]: the same with packets of [Adpcm]. */
+    val adpcm: String? = null,
 ) {
     val compatible: Boolean get() = v >= PROTOCOL_MIN_VERSION && min <= PROTOCOL_VERSION
 

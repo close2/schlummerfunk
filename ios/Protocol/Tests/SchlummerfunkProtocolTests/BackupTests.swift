@@ -150,6 +150,34 @@ final class BackupTests: XCTestCase {
         XCTAssertEqual(20, opened.live?.count)
     }
 
+    func testSoundWithoutOpus() throws {
+        // The same numbers as on Android.
+        let encoder = Adpcm.Encoder()
+        var hash = 0
+        for f in 0..<3 {
+            let packet = encoder.pack((0..<Adpcm.samples).map { Int16((f * 320 + $0) * 7919 % 20001 - 10000) })
+            for b in packet { hash = (hash * 31 + Int(b)) % 1_000_000_007 }
+        }
+        XCTAssertEqual(150737887, hash)
+
+        let all = tone(48_000)
+        let e = Adpcm.Encoder()
+        let packets = stride(from: 0, to: all.count, by: OpusPackets.frame).map { e.encode(Array(all[$0..<$0 + OpusPackets.frame])) }
+        let message = sender.sound([], OpusPackets.join(packets), adpcm: true)
+        XCTAssertNil(message.opus)
+        let d = Adpcm.Decoder()
+        var heard: [Float] = []
+        for p in OpusPackets.decode(try XCTUnwrap(message.adpcm)) { heard += try XCTUnwrap(d.decode(p)) }
+        XCTAssertEqual(all.count, heard.count)
+        let crossings = zip(heard, heard.dropFirst()).filter { $0.0 < 0 && $0.1 >= 0 }.count
+        XCTAssertTrue((438...441).contains(crossings), "\(crossings) Hz")
+        XCTAssertEqual(0.3, try XCTUnwrap(heard.dropFirst(4800).max()), accuracy: 0.03)
+        XCTAssertNil(Adpcm.unpack(Data(count: 10)))
+        var bad = Data(count: Adpcm.packet)
+        bad[2] = 89
+        XCTAssertNil(Adpcm.unpack(bad), "no such step")
+    }
+
     private func tone(_ rate: Int) -> [Float] { (0..<rate).map { Float(sin(2 * Double.pi * 440 * Double($0) / Double(rate)) * 0.3) } }
 
     private func cut(_ samples: [Float], _ rate: Int) -> [[Float]] {

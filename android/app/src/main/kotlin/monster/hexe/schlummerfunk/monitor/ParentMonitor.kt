@@ -554,13 +554,13 @@ class ParentMonitor(
             if (!signal.compatible || !asker.accepts(now, signal)) return
             signalAt = now
             val all = signal.live.orEmpty().take(MAX_LIVE)
-            val packets = signal.opus?.let(OpusPackets::decode).orEmpty()
+            val packets = (signal.opus ?: signal.adpcm)?.let(OpusPackets::decode).orEmpty()
             if (packets.isNotEmpty() && backupPlayer == null) backupPlayer = BackupPlayer { backupPlayedAt = SystemClock.elapsedRealtime() }
             all.filter { it.k == Live.HEARTBEAT }.forEach { backupBeat = now; onLive(it, now) }
             val levels = all.filter { it.k == Live.LEVEL }
             asker.levelTimes(now, levels.size).zip(levels) { at, l -> onLive(l, at) }
             applyVolume()
-            backupPlayer?.add(packets)
+            backupPlayer?.add(packets, adpcm = signal.opus == null)
         }
 
         fun onSignal(signal: Signal) {
