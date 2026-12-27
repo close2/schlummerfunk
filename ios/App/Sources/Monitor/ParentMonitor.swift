@@ -51,11 +51,8 @@ final class ParentMonitor: Monitor {
     private var knownOutput: String?
     private var outputSince: Int64 = 0
     private var outputGoneAt: Int64 = 0
-    fileprivate let playedAt = Moment()
-    private var playbackExpectedSince: Int64 = 0
-    private var playbackFailedAt: Int64 = 0
-    private var rebuiltAt: Int64 = 0
-    private var connectedAt: Int64 = 0
+    private let playedAt = Moment()
+    private let playWatch = PlayWatch()
     private var ticks = 0
     fileprivate var beat = 0
     private(set) var ringing: [Ringing] = []
@@ -105,25 +102,16 @@ final class ParentMonitor: Monitor {
      */
     private func checkPlayback(_ now: Int64) {
         let last = playedAt.get()
-        if last == 0 { return } // this phone has never told that it plays, so its silence proves nothing
-        if !babies.contains(where: { $0.link.state == .connected || $0.onBackup }) {
-            playbackExpectedSince = now
-            // Long enough for a new connection after the repair. Without one there is nothing to play.
-            if now - connectedAt > 40_000 { playbackFailedAt = 0 }
-        } else { connectedAt = now }
-        if last > playbackFailedAt && now - last < 1000 { playbackFailedAt = 0 }
-        if now - max(last, playbackExpectedSince) > 5_000 {
-            if playbackFailedAt == 0 { playbackFailedAt = now }
-            if now - rebuiltAt > 30_000 {
-                Diag.log("nothing is played, starting audio again")
-                rebuiltAt = now
-                babies.forEach { $0.beforeRebuild() }
-                rtc?.dispose()
-                build()
-                babies.forEach { $0.link.start(now) }
-            }
+        // If WebRTC has never told that it plays on this phone, its silence proves nothing.
+        if playWatch.restart(now, expected: last != 0 && babies.contains { $0.link.state == .connected }, playedAt: last) {
+            Diag.log("nothing is played, starting audio again")
+            babies.forEach { $0.beforeRebuild() }
+            rtc?.dispose()
+            build()
+            babies.forEach { $0.link.start(now) }
         }
-        if alarms.set("", .playback, playbackFailedAt != 0 && now - playbackFailedAt > 10_000) { Diag.log("this phone cannot play") }
+        babies.forEach { $0.checkBackupPlayback(now) }
+        if alarms.set("", .playback, playWatch.failed(now) || babies.contains { $0.backupWatch.failed(now) }) { Diag.log("this phone cannot play") }
     }
 
     private func checkOutput(_ now: Int64) {
@@ -278,7 +266,7 @@ final class ParentMonitor: Monitor {
         guard escalation.update(now, active: reach.ready && !open.isEmpty, delayMs: Int64(reach.delayMinutes) * 60_000, repeatMs: Int64(reach.repeatMinutes) * 60_000) != nil,
               let first = open.first else { return }
         let name = store.data.pairs.first { $0.id == first.source }?.name ?? settings.deviceName
-        notifier.send(reach, text: "schlummerfunk: \(name): \(alarmText(first.reason, fault(first.source))). \(L("reach_nobody"))") { [weak self] ok in
+        notifier.send(reach, text: "schlummerfunk: \(name): \(alarmText(first.reason)). \(L("reach_nobody"))") { [weak self] ok in
             if !ok { self?.escalation.failed(monotonicMs()) }
         }
     }
@@ -324,9 +312,11 @@ final class ParentMonitor: Monitor {
         private let asker = BackupAsker()
         private var backupPlayer: BackupPlayer?
         private var backupBeat: Int64 = 0
-        private let startedAt = monotonicMs()
-        /** The baby can be heard, but only that way. */
-        var onBackup: Bool { asker.active && health == .ok }
+        private let backupSwitch = BackupSwitch(startedAt: monotonicMs())
+        let backupWatch = PlayWatch()
+        private let backupPlayedAt = Moment()
+        /** Its sound is good, so WebRTC must not be heard as well, although a part of it may get through. */
+        private var backupSounds: Bool { backupPlayer.map { monotonicMs() - $0.decodedAt < 3_000 } ?? false }
         /** When the baby phone has answered in any way. */
         private var signalAt = -Fault.recentMs - 1
         private(set) var fault = Fault.unknown
@@ -493,17 +483,28 @@ final class ParentMonitor: Monitor {
             session?.askForRepair()
         }
 
-        /** Without sound for `ParentLink.aliveMs` it begins, and it ends as soon as WebRTC works again. */
-        private func checkBackup(_ now: Int64, alive: Bool) {
-            let needed = !alive && !stopped && now - startedAt > ParentLink.aliveMs
+        /** See `BackupSwitch`. */
+        private func checkBackup(_ now: Int64, heard: Int64) {
+            let needed = backupSwitch.needed(now, heard: heard) && !stopped
             if needed != asker.active {
                 Diag.log("emergency path \(needed ? "on" : "off")")
                 m.signaling.setUrgent(id, needed)
-                if needed { asker.start(now) } else { endBackup() }
+                if needed { asker.start(now) } else {
+                    endBackup()
+                    applyVolume()
+                }
                 m.changed()
             }
             if let ask = asker.tick(now) { m.signaling.send(id, ask) }
             backupPlayer?.tick()
+            if needed { applyVolume() }
+        }
+
+        func checkBackupPlayback(_ now: Int64) {
+            if !backupWatch.restart(now, expected: asker.active && backupPlayer != nil && health == .ok, playedAt: backupPlayedAt.get()) { return }
+            Diag.log("the emergency path is not played, starting it again")
+            backupPlayer?.stop()
+            backupPlayer = nil // the next message makes a new one
         }
 
         private func endBackup() {
@@ -523,7 +524,7 @@ final class ParentMonitor: Monitor {
             let all = (signal.live ?? []).prefix(ParentMonitor.maxLive)
             let packets = signal.opus.map(OpusPackets.decode) ?? []
             if !packets.isEmpty && backupPlayer == nil {
-                let played = m.playedAt
+                let played = backupPlayedAt
                 backupPlayer = BackupPlayer { played.set(monotonicMs()) }
             }
             for beat in all where beat.k == Live.heartbeat {
@@ -568,7 +569,7 @@ final class ParentMonitor: Monitor {
             // While the baby phone itself reports a dead microphone, missing sound is not the network's fault.
             let heard = micOk && lastBeat > 0 ? min(lastBeat, lastSound) : lastBeat
             let alive = heard > 0 && now - heard < ParentLink.aliveMs
-            checkBackup(now, alive: alive)
+            checkBackup(now, heard: heard)
             // Sound counts once it is unpacked, so that a message without any does not look like a quiet baby.
             let backup = micOk && backupBeat > 0 ? min(backupBeat, backupPlayer?.decodedAt ?? 0) : backupBeat
             let last = max(heard, backup)
@@ -632,7 +633,8 @@ final class ParentMonitor: Monitor {
             if session !== self.session { return }
             let now = monotonicMs()
             if message.k == Live.heartbeat { lastBeat = now }
-            onLive(message, now)
+            // Twice the same noise would look like two.
+            if message.k != Live.level || !asker.active || now - backupBeat > 3_000 { onLive(message, now) }
         }
 
         /** Over whatever path. */
@@ -778,7 +780,7 @@ final class ParentMonitor: Monitor {
             }
             // The volume keys of the phone do the rest.
             let gain = on ? Double(min(max(settings.gainPercent, 0), 800)) / 100 : 0
-            audio?.source.volume = gain
+            audio?.source.volume = backupSounds ? 0 : gain
             backupPlayer?.gain = Float(gain)
         }
 

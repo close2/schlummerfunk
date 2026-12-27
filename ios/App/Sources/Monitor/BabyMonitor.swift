@@ -100,6 +100,7 @@ final class BabyMonitor: Monitor, SessionListener {
     // Without a parent phone this phone listens itself, and writes to somebody.
     private var ownMicrophone: OwnMicrophone?
     private var ownMicrophoneAt: Int64 = 0
+    private let ownHeardAt = Moment()
     private var parentSeen = monotonicMs()
     private var alone = false
     private let noise = NoiseAlert()
@@ -171,7 +172,10 @@ final class BabyMonitor: Monitor, SessionListener {
     func start() { build() }
 
     private func heard(_ samples: UnsafeBufferPointer<Float>, _ rate: Int, own: Bool) {
-        encoder.onSamples(samples, sampleRate: rate, ownMicrophone: own)
+        // For a moment both can record, and mixed up they would be noise.
+        let now = monotonicMs()
+        if own { ownHeardAt.set(now) } else if now - ownHeardAt.get() < 500 { return }
+        encoder.onSamples(samples, sampleRate: rate)
         mic.onSamples(samples, sampleRate: rate, channels: 1)
         recognizer.onSamples(samples, sampleRate: rate)
     }
@@ -218,7 +222,7 @@ final class BabyMonitor: Monitor, SessionListener {
         guard let i = sessions.firstIndex(where: { $0.pair.id == id }) else { return }
         let l = sessions.remove(at: i)
         Diag.log("session with parent closed: \(why)")
-        if l.announced { log.add(.left, l.pair.name) }
+        if l.announced && !served.contains(id) { log.add(.left, l.pair.name) }
         l.files?.close()
         l.session.close()
         onTalking()
@@ -314,8 +318,10 @@ final class BabyMonitor: Monitor, SessionListener {
         let new = Set(backups.filter { $0.value.active(now) }.keys)
         if new == served { return }
         func name(_ id: String) -> String { store.data.pairs.first { $0.id == id }?.name ?? "" }
-        new.subtracting(served).forEach { log.add(.listening, name($0)) }
-        served.subtracting(new).forEach { log.add(.left, name($0)) }
+        // Changing between WebRTC and the emergency path is neither coming nor going.
+        func elsewhere(_ id: String) -> Bool { sessions.contains { $0.pair.id == id && $0.announced } }
+        for id in new.subtracting(served) where !elsewhere(id) { log.add(.listening, name(id)) }
+        for id in served.subtracting(new) where !elsewhere(id) { log.add(.left, name(id)) }
         Diag.log("emergency path for \(new.count) phones")
         if served.isEmpty { recentLevels = [] }
         served = new
@@ -550,7 +556,7 @@ final class BabyMonitor: Monitor, SessionListener {
         guard let l = of(session) else { return }
         if !l.announced {
             l.announced = true
-            log.add(.listening, l.pair.name)
+            if !served.contains(l.pair.id) { log.add(.listening, l.pair.name) }
         }
         sendCaps(l)
         changed()

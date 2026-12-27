@@ -72,6 +72,61 @@ final class BackupAsker {
     }
 }
 
+/**
+ * When the parent phone needs the emergency path. It begins without sound over WebRTC, and ends only after WebRTC has worked steadily:
+ * in a bad network single packets get through now and then, and must not switch off the path that works.
+ */
+final class BackupSwitch {
+    /** Both are noticed every two seconds, so one may be missing. */
+    static let longestGap: Int64 = 4_500
+    static let steadyMs: Int64 = 8_000
+
+    private let startedAt: Int64
+    private var on = false
+    private var steadySince: Int64
+
+    init(startedAt: Int64) {
+        self.startedAt = startedAt
+        steadySince = startedAt
+    }
+
+    /** `heard`: last sound and heartbeat over WebRTC, 0 if there was nothing. */
+    func needed(_ now: Int64, heard: Int64) -> Bool {
+        if heard <= 0 || now - heard >= BackupSwitch.longestGap { steadySince = now }
+        on = on ? now - steadySince < BackupSwitch.steadyMs : now - max(heard, startedAt) >= ParentLink.aliveMs
+        return on
+    }
+}
+
+/** One way to play sound. It has to prove all the time that it plays. Other ways do not count: they may work while this one is dead. */
+final class PlayWatch {
+    private static let restartPause: Int64 = 30_000
+
+    private var expectedSince: Int64 = 0
+    private var expectedAt: Int64 = 0
+    private var failedAt: Int64 = 0
+    private var restartedAt = -PlayWatch.restartPause
+
+    init() {}
+
+    /** True if it has to be started again now. */
+    func restart(_ now: Int64, expected: Bool, playedAt: Int64) -> Bool {
+        if !expected {
+            expectedSince = now
+            // Long enough for a new connection after the repair. Without one there is nothing to play.
+            if now - expectedAt > 40_000 { failedAt = 0 }
+        } else { expectedAt = now }
+        if playedAt > failedAt && now - playedAt < 1000 { failedAt = 0 }
+        if now - max(playedAt, expectedSince) <= 5_000 { return false }
+        if failedAt == 0 { failedAt = now }
+        if now - restartedAt < PlayWatch.restartPause { return false }
+        restartedAt = now
+        return true
+    }
+
+    func failed(_ now: Int64) -> Bool { failedAt != 0 && now - failedAt > 10_000 }
+}
+
 /** The baby phone's side of the emergency path for one parent phone. */
 final class BackupSender {
     enum Reply { case none, greeting, sound }
@@ -85,22 +140,28 @@ final class BackupSender {
     private var n = 0
     private var until: Int64 = 0
     private var greetedAt = -BackupSender.greetingPause
+    /** Ids of earlier interruptions. A parent phone never uses one again, but somebody may have recorded its requests. */
+    private var over = Set<String>()
+    private static let mostIds = 100
 
     func active(_ now: Int64) -> Bool { now < until }
 
     /** What the request deserves: nothing, one message that only tells our id, or sound for the next seconds. */
     func onAsk(_ now: Int64, _ signal: Signal) -> Reply {
-        if !active(now) && until > 0 { // old requests that somebody has recorded are worth nothing any more
+        if (!active(now) && until > 0) || over.count >= BackupSender.mostIds { // old requests that somebody has recorded are worth nothing any more
             until = 0
             sid = Crypto.randomId()
             n = 0
+            peer = ""
+            over = []
         }
         if signal.to != sid {
             if now - greetedAt < BackupSender.greetingPause { return .none }
             greetedAt = now
             return .greeting
         }
-        if signal.sid == peer && signal.n <= lastAsk { return .none }
+        if over.contains(signal.sid) || (signal.sid == peer && signal.n <= lastAsk) { return .none }
+        if signal.sid != peer && !peer.isEmpty { over.insert(peer) }
         peer = signal.sid
         lastAsk = signal.n
         until = now + BackupSender.patience

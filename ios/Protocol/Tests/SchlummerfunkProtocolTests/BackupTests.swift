@@ -64,6 +64,52 @@ final class BackupTests: XCTestCase {
         XCTAssertEqual(BackupSender.Reply.none, sender.onAsk(later + 10, ask), "not a flood of answers")
     }
 
+    func testRecordedRequestsOfTwoInterruptions() throws {
+        let now = try connect(1000)
+        let x = try XCTUnwrap(asker.tick(now + 2000))
+        XCTAssertEqual(.sound, sender.onAsk(now + 2000, x))
+        var y = x // a newer interruption
+        y.sid = "another"
+        XCTAssertEqual(.sound, sender.onAsk(now + 3000, y))
+        for t in stride(from: now + 4000, to: now + 60_000, by: 1000) {
+            for old in [x, y] { XCTAssertNotEqual(.sound, sender.onAsk(t, old)) }
+        }
+        XCTAssertFalse(sender.active(now + 60_000))
+    }
+
+    func testSinglePacketsDoNotEndIt() {
+        for (pause, expected) in [(2000, 0), (7000, 1), (8000, 1), (10_000, 1)] as [(Int64, Int)] {
+            let backup = BackupSwitch(startedAt: 0)
+            var last = false
+            var count = 0
+            for now in stride(from: Int64(500), through: 300_000, by: 500) {
+                let on = backup.needed(now, heard: now / pause * pause)
+                if on != last { count += 1 }
+                last = on
+            }
+            XCTAssertEqual(expected, count, "\(pause)")
+        }
+        let backup = BackupSwitch(startedAt: 0)
+        XCTAssertFalse(backup.needed(5500, heard: 0))
+        XCTAssertTrue(backup.needed(6000, heard: 0))
+        for now in stride(from: Int64(6500), to: 10_000, by: 500) { XCTAssertTrue(backup.needed(now, heard: 0)) }
+        for now in stride(from: Int64(10_000), through: 17_000, by: 500) { XCTAssertTrue(backup.needed(now, heard: now / 2000 * 2000)) }
+        XCTAssertFalse(backup.needed(18_000, heard: 18_000))
+    }
+
+    func testPlaybackMustProveItself() {
+        let watch = PlayWatch()
+        for now in stride(from: Int64(100_000), through: 110_000, by: 500) { XCTAssertFalse(watch.restart(now, expected: false, playedAt: 0)) }
+        for now in stride(from: Int64(110_500), through: 115_000, by: 500) { XCTAssertFalse(watch.restart(now, expected: true, playedAt: 0)) }
+        XCTAssertTrue(watch.restart(115_500, expected: true, playedAt: 0))
+        XCTAssertFalse(watch.restart(116_000, expected: true, playedAt: 0), "not again at once")
+        XCTAssertFalse(watch.failed(116_000))
+        _ = watch.restart(126_000, expected: true, playedAt: 0)
+        XCTAssertTrue(watch.failed(126_000))
+        XCTAssertFalse(watch.restart(127_000, expected: true, playedAt: 126_900))
+        XCTAssertFalse(watch.failed(127_000), "plays again")
+    }
+
     func testBabyPhoneStartsAgain() throws {
         let now = try connect(1000)
         let fresh = BackupSender()

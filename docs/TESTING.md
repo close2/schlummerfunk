@@ -29,7 +29,7 @@ Test the Pixel and the Samsung in both roles. The parent phone **unplugged, lyin
 | Switch it on again | connected and quiet within 30 s |
 | Switch off Wi-Fi on the parent phone (with mobile data) | changes to "direct" or "relayed", no alarm if faster than 30 s |
 | Switch the internet router off, Wi-Fi stays on | sound continues |
-| Put one phone into a network that blocks UDP (many guest and company networks), without a relay | "emergency path" within 10 s, sound about a second late, no alarm; back to normal in another network |
+| Put one phone into a network that blocks UDP (many guest and company networks), without a relay | "emergency path" within 10 s, sound about a second late, no alarm; back to normal in another network, about 10 s after the connection works |
 | Flight mode on the parent phone, then on the baby phone | the alarm names the phone that has no network |
 | Stop the server | sound continues, "Server not reachable" |
 | Call the baby phone | alarm "microphone is not working"; sound returns after the call |

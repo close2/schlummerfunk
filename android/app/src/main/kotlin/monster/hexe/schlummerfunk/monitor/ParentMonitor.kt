@@ -27,6 +27,7 @@ import monster.hexe.schlummerfunk.protocol.AlarmBook
 import monster.hexe.schlummerfunk.protocol.AlertPause
 import monster.hexe.schlummerfunk.protocol.AlarmReason
 import monster.hexe.schlummerfunk.protocol.BackupAsker
+import monster.hexe.schlummerfunk.protocol.BackupSwitch
 import monster.hexe.schlummerfunk.protocol.BatteryWatch
 import monster.hexe.schlummerfunk.protocol.Blobs
 import monster.hexe.schlummerfunk.protocol.Ctl
@@ -42,6 +43,7 @@ import monster.hexe.schlummerfunk.protocol.NoiseFilter
 import monster.hexe.schlummerfunk.protocol.NoiseAlert
 import monster.hexe.schlummerfunk.protocol.NoiseGate
 import monster.hexe.schlummerfunk.protocol.OpusPackets
+import monster.hexe.schlummerfunk.protocol.PlayWatch
 import monster.hexe.schlummerfunk.protocol.PROTOCOL_MIN_VERSION
 import monster.hexe.schlummerfunk.protocol.PROTOCOL_VERSION
 import monster.hexe.schlummerfunk.protocol.ParentLink
@@ -94,10 +96,7 @@ class ParentMonitor(
     private var outputSince = 0L
     private var outputGoneAt = 0L
     @Volatile private var playedAt = 0L
-    private var playbackExpectedSince = 0L
-    private var playbackFailedAt = 0L
-    private var rebuiltAt = 0L
-    private var connectedAt = 0L
+    private val playWatch = PlayWatch()
     private var ticks = 0
     private var beat = 0
     var ringing: List<Pair<String, AlarmReason>> = emptyList()
@@ -128,27 +127,19 @@ class ParentMonitor(
      * Therefore it has to prove all the time that it plays.
      */
     private fun checkPlayback(now: Long) {
-        if (babies.values.none { it.link.state == ParentLink.State.CONNECTED || it.onBackup }) {
-            playbackExpectedSince = now
-            // Long enough for a new connection after the repair. Without one there is nothing to play.
-            if (now - connectedAt > 40_000) playbackFailedAt = 0
-        } else connectedAt = now
-        if (playedAt > playbackFailedAt && plays) playbackFailedAt = 0
-        if (now - max(playedAt, playbackExpectedSince) > 5_000) {
-            if (playbackFailedAt == 0L) playbackFailedAt = now
-            if (now - rebuiltAt > 30_000) {
-                Diag.log("nothing is played, starting audio again")
-                rebuiltAt = now
-                babies.values.forEach { it.beforeRebuild() }
-                rtc?.dispose()
-                build()
-                babies.values.forEach { it.afterRebuild(now) }
-            }
+        if (playWatch.restart(now, babies.values.any { it.link.state == ParentLink.State.CONNECTED }, playedAt)) {
+            Diag.log("nothing is played, starting audio again")
+            babies.values.forEach { it.beforeRebuild() }
+            rtc?.dispose()
+            build()
+            babies.values.forEach { it.afterRebuild(now) }
         }
-        if (alarms.set("", AlarmReason.PLAYBACK, playbackFailedAt != 0L && now - playbackFailedAt > 10_000)) Diag.log("this phone cannot play")
+        babies.values.forEach { it.checkBackupPlayback(now) }
+        if (alarms.set("", AlarmReason.PLAYBACK, playWatch.failed(now) || babies.values.any { it.backupWatch.failed(now) })) Diag.log("this phone cannot play")
     }
 
-    val plays: Boolean get() = SystemClock.elapsedRealtime() - playedAt < 1000
+    /** For tests. */
+    val plays: Boolean get() = SystemClock.elapsedRealtime() - max(playedAt, babies.values.maxOfOrNull { it.backupPlayedAt } ?: 0) < 1000
 
     private fun checkOutput(now: Long) {
         external = output.external()
@@ -313,7 +304,7 @@ class ParentMonitor(
         val round = escalation.update(now, reach.ready && open.isNotEmpty(), reach.delayMinutes * 60_000L, reach.repeatMinutes * 60_000L) ?: return
         val (id, reason) = open.first()
         val name = store.data.pairs.find { it.id == id }?.name ?: settings.deviceName
-        notifier.send(reach, "schlummerfunk: $name: ${context.getString(MonitorService.alarmText(reason, babies[id]?.fault))}. ${context.getString(R.string.reach_nobody)}", round) { ok ->
+        notifier.send(reach, "schlummerfunk: $name: ${context.getString(MonitorService.alarmText(reason))}. ${context.getString(R.string.reach_nobody)}", round) { ok ->
             if (!ok) escalation.failed(SystemClock.elapsedRealtime())
         }
     }
@@ -368,9 +359,12 @@ class ParentMonitor(
         private val asker = BackupAsker()
         private var backupPlayer: BackupPlayer? = null
         private var backupBeat = 0L
-        private val startedAt = SystemClock.elapsedRealtime()
-        /** The baby can be heard, but only that way. */
-        val onBackup get() = asker.active && health == LinkHealth.OK
+        private val backupSwitch = BackupSwitch(SystemClock.elapsedRealtime())
+        val backupWatch = PlayWatch()
+        @Volatile var backupPlayedAt = 0L
+            private set
+        /** Its sound is good, so WebRTC must not be heard as well, although a part of it may get through. */
+        private val backupSounds get() = backupPlayer.let { it != null && SystemClock.elapsedRealtime() - it.decodedAt < 3_000 }
         /** When the baby phone has answered in any way. */
         private var signalAt = -Fault.RECENT_MS - 1
         var fault = Fault.UNKNOWN
@@ -525,16 +519,27 @@ class ParentMonitor(
             session?.askForRepair()
         }
 
-        /** Without sound for [ParentLink.ALIVE_MS] it begins, and it ends as soon as WebRTC works again. */
-        private fun checkBackup(now: Long, alive: Boolean) {
-            val needed = !alive && !stopped && now - startedAt > ParentLink.ALIVE_MS
+        /** See [BackupSwitch]. */
+        private fun checkBackup(now: Long, heard: Long) {
+            val needed = backupSwitch.needed(now, heard) && !stopped
             if (needed != asker.active) {
                 Diag.log("emergency path ${if (needed) "on" else "off"}")
                 signaling.setUrgent(id, needed)
-                if (needed) asker.start(now) else endBackup()
+                if (needed) asker.start(now) else {
+                    endBackup()
+                    applyVolume()
+                }
                 changed()
             }
             asker.tick(now)?.let { signaling.send(id, it) }
+            if (needed) applyVolume()
+        }
+
+        fun checkBackupPlayback(now: Long) {
+            if (!backupWatch.restart(now, asker.active && backupPlayer != null && health == LinkHealth.OK, backupPlayedAt)) return
+            Diag.log("the emergency path is not played, starting it again")
+            backupPlayer?.stop()
+            backupPlayer = null // the next message makes a new one
         }
 
         private fun endBackup() {
@@ -550,7 +555,7 @@ class ParentMonitor(
             signalAt = now
             val all = signal.live.orEmpty().take(MAX_LIVE)
             val packets = signal.opus?.let(OpusPackets::decode).orEmpty()
-            if (packets.isNotEmpty() && backupPlayer == null) backupPlayer = BackupPlayer { playedAt = SystemClock.elapsedRealtime() }
+            if (packets.isNotEmpty() && backupPlayer == null) backupPlayer = BackupPlayer { backupPlayedAt = SystemClock.elapsedRealtime() }
             all.filter { it.k == Live.HEARTBEAT }.forEach { backupBeat = now; onLive(it, now) }
             val levels = all.filter { it.k == Live.LEVEL }
             asker.levelTimes(now, levels.size).zip(levels) { at, l -> onLive(l, at) }
@@ -591,17 +596,17 @@ class ParentMonitor(
             // While the baby phone itself reports a dead microphone, missing sound is not the network's fault.
             val heard = if (micOk && lastBeat > 0) minOf(lastBeat, lastSound) else lastBeat
             val alive = heard > 0 && now - heard < ParentLink.ALIVE_MS
-            checkBackup(now, alive)
+            checkBackup(now, heard)
             // Sound counts once it is unpacked, so that a message without any does not look like a quiet baby.
             val backup = if (micOk && backupBeat > 0) minOf(backupBeat, backupPlayer?.decodedAt ?: 0) else backupBeat
             val last = maxOf(heard, backup)
             if (last > 0) watch.alive(maxOf(last, watchedUntil)).also { watchedUntil = maxOf(last, watchedUntil) }
             if (session == null && now - resetAt > 5_000) link.start(now) // it could not be created
             else link.tick(now, alive)
-            fault = if (health == LinkHealth.OK || stopped) Fault.UNKNOWN
-                else Fault.of(online(), signaling.serverAnswers(id), now - signalAt <= Fault.RECENT_MS)
             val old = health
             health = watch.health(now, settings.warnSeconds * 1000L, settings.alarmSeconds * 1000L)
+            fault = if (health == LinkHealth.OK || stopped) Fault.UNKNOWN
+                else Fault.of(online(), signaling.serverAnswers(id), now - signalAt <= Fault.RECENT_MS)
             if (health != old) {
                 Diag.log("connection $old -> $health, ${(now - watchedUntil) / 1000} s, link ${link.state}, route $shownRoute, fault $fault")
                 if (health == LinkHealth.LOST) lostAt = now
@@ -649,7 +654,11 @@ class ParentMonitor(
         override fun send(session: Session, signal: Signal) = signaling.send(id, signal)
 
         override fun onLive(session: Session, message: Live) {
-            if (session === this.session) onLive(message, SystemClock.elapsedRealtime().also { if (message.k == Live.HEARTBEAT) lastBeat = it })
+            if (session !== this.session) return
+            val now = SystemClock.elapsedRealtime()
+            if (message.k == Live.HEARTBEAT) lastBeat = now
+            // Twice the same noise would look like two.
+            if (message.k != Live.LEVEL || !asker.active || now - backupBeat > 3_000) onLive(message, now)
         }
 
         /** Over whatever path. */
@@ -783,7 +792,7 @@ class ParentMonitor(
                 Playback.ALERTS -> false
             }
             val gain = if (on) settings.gainPercent.coerceIn(0, 800) / 100.0 else 0.0
-            audio?.setVolume(gain)
+            audio?.setVolume(if (backupSounds) 0.0 else gain)
             backupPlayer?.gain = gain.toFloat()
         }
 

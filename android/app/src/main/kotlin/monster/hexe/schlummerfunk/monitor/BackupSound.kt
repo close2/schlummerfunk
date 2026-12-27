@@ -21,22 +21,11 @@ class BackupEncoder {
     @Volatile private var running = true
     private val frames = LinkedBlockingQueue<ShortArray>(OpusPackets.MAX_PACKETS)
     private val packets = ArrayDeque<ByteArray>()
-    private val own = FrameCutter(::add)
-    private val shared = FrameCutter(::add)
-    private var ownAt = 0L
+    private val cutter = FrameCutter { frames.offer(it) }
     private val thread = Thread(::run, "backup-encoder").apply { start() }
 
-    /** [ownMicrophone]: not from WebRTC. For a moment both can run, and mixed up they would be noise. */
     @Synchronized
-    fun onSamples(pcm: ByteArray, rate: Int, channels: Int, ownMicrophone: Boolean) {
-        val now = SystemClock.elapsedRealtime()
-        if (ownMicrophone) {
-            ownAt = now
-            own.onSamples(pcm, rate, channels)
-        } else if (ownAt == 0L || now - ownAt > 500) shared.onSamples(pcm, rate, channels)
-    }
-
-    private fun add(frame: ShortArray) { frames.offer(frame) }
+    fun onSamples(pcm: ByteArray, rate: Int, channels: Int) = cutter.onSamples(pcm, rate, channels)
 
     /** Everything since the last call, see [OpusPackets]. Null: the microphone or the encoder delivers nothing. */
     fun take(): ByteArray? = synchronized(packets) { OpusPackets.join(packets.toList()).also { packets.clear() } }
@@ -107,12 +96,13 @@ class BackupPlayer(private val onPlayed: () -> Unit) {
     /** When sound was last unpacked successfully. Before that it does not count as heard. */
     @Volatile var decodedAt = 0L
         private set
-    private val messages = LinkedBlockingQueue<List<ByteArray>>(MAX_WAITING)
+    private val waiting = LinkedBlockingQueue<ByteArray>()
     private val thread = Thread(::run, "backup-player").apply { start() }
 
     fun add(packets: List<ByteArray>) {
-        if (packets.isEmpty()) return
-        while (!messages.offer(packets)) messages.poll() // too far behind: rather a gap than old sound
+        // After a stall everything arrives at once. Rather a gap than being late for the rest of the night.
+        if (waiting.size > LATE) while (waiting.size > CUSHION * 5) waiting.poll()
+        waiting.addAll(packets)
     }
 
     private fun run() {
@@ -165,8 +155,8 @@ class BackupPlayer(private val onPlayed: () -> Unit) {
         }
         while (running) {
             // Between two messages the track still has some sound left.
-            val packets = if (starved) messages.poll() else messages.poll(150, TimeUnit.MILLISECONDS)
-            if (packets == null) { // silence sets the pace, and shows that this phone could play
+            val packet = if (starved) waiting.poll() else waiting.poll(150, TimeUnit.MILLISECONDS)
+            if (packet == null) { // silence sets the pace, and shows that this phone could play
                 starved = true
                 write(track, silence)
                 drain()
@@ -175,21 +165,19 @@ class BackupPlayer(private val onPlayed: () -> Unit) {
             // Messages do not arrive evenly. This much delay hides it.
             if (starved) repeat(CUSHION) { write(track, silence) }
             starved = false
-            for (packet in packets) {
-                var index = -1
-                while (running && index < 0) {
-                    index = codec.dequeueInputBuffer(WAIT_US)
-                    if (index < 0) drain()
-                }
-                if (index < 0) return
-                val buffer = codec.getInputBuffer(index)!!
-                buffer.clear()
-                val size = if (packet.size <= buffer.capacity()) packet.size else 0 // no packet of ours is that large
-                buffer.put(packet, 0, size)
-                codec.queueInputBuffer(index, 0, size, time, 0)
-                time += 20_000
-                drain()
+            var index = -1
+            while (running && index < 0) {
+                index = codec.dequeueInputBuffer(WAIT_US)
+                if (index < 0) drain()
             }
+            if (index < 0) return
+            val buffer = codec.getInputBuffer(index)!!
+            buffer.clear()
+            val size = if (packet.size <= buffer.capacity()) packet.size else 0 // no packet of ours is that large
+            buffer.put(packet, 0, size)
+            codec.queueInputBuffer(index, 0, size, time, 0)
+            time += 20_000
+            drain()
         }
     }
 
@@ -217,8 +205,8 @@ class BackupPlayer(private val onPlayed: () -> Unit) {
     }
 
     private companion object {
-        /** Messages of one second each. */
-        const val MAX_WAITING = 3
+        /** Packets of 20 ms. */
+        const val LATE = 75
         /** Times 100 ms. */
         const val CUSHION = 4
     }

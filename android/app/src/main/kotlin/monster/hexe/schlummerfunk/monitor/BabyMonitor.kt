@@ -109,6 +109,7 @@ class BabyMonitor(
 
     // Without a parent phone this phone listens itself, and calls or writes to somebody.
     private var ownMicrophone: OwnMicrophone? = null
+    @Volatile private var ownHeardAt = -500L
     private var parentSeen = SystemClock.elapsedRealtime()
     private var alone = false
     private val noise = NoiseAlert()
@@ -190,9 +191,12 @@ class BabyMonitor(
 
     /** On an audio thread. */
     private fun heard(pcm: ByteArray, rate: Int, channels: Int, own: Boolean) {
+        // For a moment both can record, and mixed up they would be noise.
+        val now = SystemClock.elapsedRealtime()
+        if (own) ownHeardAt = now else if (now - ownHeardAt < 500) return
         mic.onSamples(pcm, rate, channels)
         recognizer.window.onSamples(pcm, rate, channels)
-        encoder?.onSamples(pcm, rate, channels, own)
+        encoder?.onSamples(pcm, rate, channels)
     }
 
     private fun tearDown() {
@@ -226,7 +230,7 @@ class BabyMonitor(
     private fun drop(id: String, why: String) {
         val l = sessions.remove(id) ?: return
         Diag.log("session with parent closed: $why")
-        if (l.announced) log.add(LogKind.LEFT, l.pair.name)
+        if (l.announced && id !in served) log.add(LogKind.LEFT, l.pair.name)
         l.files.close()
         l.session.close()
         onTalking()
@@ -308,8 +312,10 @@ class BabyMonitor(
         val new = backups.filterValues { it.active(now) }.keys.toSet()
         if (new == served) return
         fun name(id: String) = store.data.pairs.find { it.id == id }?.name.orEmpty()
-        (new - served).forEach { log.add(LogKind.LISTENING, name(it)) }
-        (served - new).forEach { log.add(LogKind.LEFT, name(it)) }
+        // Changing between WebRTC and the emergency path is neither coming nor going.
+        fun elsewhere(id: String) = sessions[id]?.announced == true
+        (new - served).filterNot(::elsewhere).forEach { log.add(LogKind.LISTENING, name(it)) }
+        (served - new).filterNot(::elsewhere).forEach { log.add(LogKind.LEFT, name(it)) }
         Diag.log("emergency path for ${new.size} phones")
         served = new
         if (new.isEmpty()) {
@@ -597,7 +603,7 @@ class BabyMonitor(
         val l = of(session) ?: return
         if (!l.announced) {
             l.announced = true
-            log.add(LogKind.LISTENING, l.pair.name)
+            if (l.pair.id !in served) log.add(LogKind.LISTENING, l.pair.name)
         }
         sendCaps(l)
         changed()

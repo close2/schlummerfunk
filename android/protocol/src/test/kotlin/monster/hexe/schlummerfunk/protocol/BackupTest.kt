@@ -66,6 +66,55 @@ class BackupTest {
         assertEquals("not a flood of answers", BackupSender.Reply.NONE, sender.onAsk(later + 10, ask))
     }
 
+    @Test fun recordedRequestsOfTwoInterruptions() {
+        val now = connect(1000)
+        val x = asker.tick(now + 2000)!!
+        assertEquals(BackupSender.Reply.SOUND, sender.onAsk(now + 2000, x))
+        val y = x.copy(sid = "another") // a newer interruption
+        assertEquals(BackupSender.Reply.SOUND, sender.onAsk(now + 3000, y))
+        for (t in now + 4000..now + 60_000 step 1000) for (old in listOf(x, y)) assertNotEquals(BackupSender.Reply.SOUND, sender.onAsk(t, old))
+        assertFalse(sender.active(now + 60_000))
+    }
+
+    /** How often the path changes if WebRTC delivers something every [pause] ms. */
+    private fun switches(pause: Long): Int {
+        val switch = BackupSwitch(0)
+        var last = false
+        var count = 0
+        for (now in 500L..300_000L step 500) {
+            val on = switch.needed(now, now / pause * pause)
+            if (on != last) count++
+            last = on
+        }
+        return count
+    }
+
+    @Test fun singlePacketsDoNotEndIt() {
+        assertEquals("a good connection never needs it", 0, switches(2000))
+        for (pause in listOf(7000L, 8000L, 10_000L)) assertEquals("$pause", 1, switches(pause))
+        val switch = BackupSwitch(0)
+        assertFalse(switch.needed(5500, 0))
+        assertTrue(switch.needed(6000, 0))
+        for (now in 6500L until 10_000 step 500) assertTrue(switch.needed(now, 0))
+        for (now in 10_000L..17_000 step 500) assertTrue("$now", switch.needed(now, now / 2000 * 2000))
+        assertFalse(switch.needed(18_000, 18_000))
+        assertFalse(switch.needed(23_500, 18_000))
+        assertTrue(switch.needed(24_000, 18_000))
+    }
+
+    @Test fun playbackMustProveItself() {
+        val watch = PlayWatch()
+        for (now in 100_000L..110_000L step 500) assertFalse(watch.restart(now, false, 0))
+        for (now in 110_500L..115_000L step 500) assertFalse(watch.restart(now, true, 0))
+        assertTrue(watch.restart(115_500, true, 0))
+        assertFalse("not again at once", watch.restart(116_000, true, 0))
+        assertFalse(watch.failed(116_000))
+        watch.restart(126_000, true, 0)
+        assertTrue(watch.failed(126_000))
+        assertFalse(watch.restart(127_000, true, 126_900))
+        assertFalse("plays again", watch.failed(127_000))
+    }
+
     @Test fun babyPhoneStartsAgain() {
         val now = connect(1000)
         val fresh = BackupSender()

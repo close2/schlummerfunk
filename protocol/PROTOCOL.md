@@ -61,10 +61,11 @@ the envelope, so the server cannot get between the devices.
 ## Emergency path
 
 If the parent phone has received no sound over WebRTC for 6 seconds, it asks for it in the envelope, through LAN and server. It goes on trying to repair the session.
-It ends the emergency path by no longer asking.
+It ends the emergency path by no longer asking, but only after WebRTC has worked steadily for 8 seconds: single packets that get through must not switch it off.
 
 1. parent → baby `ask`, every 2 seconds: `sid` is a random id for this interruption, `n` counts from 1, `to` is the `sid` of the baby phone's `snd`, missing until it is known.
 2. If `to` is not the current id, the baby phone answers with one `snd` without content (at most two per second). So a recorded `ask` switches nothing on. The parent then asks again at once.
+   As soon as another `sid` asks validly, the one before is refused for good.
 3. baby → parent `snd`, every second until 8 seconds after the last valid `ask`: `sid` (another id after every pause), `to`, `n` counts, `re` is the `n` of the last `ask`,
    `live`: list of the messages that the `live` channel would carry, oldest first, `opus`: base64 of Opus packets, each with its length before it (2 bytes, big endian).
    Every packet has 20 ms, one channel; at most 100 in a message.

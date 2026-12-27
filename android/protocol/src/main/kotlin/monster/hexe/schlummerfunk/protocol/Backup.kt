@@ -3,6 +3,55 @@ package monster.hexe.schlummerfunk.protocol
 import java.io.ByteArrayOutputStream
 
 /**
+ * When the parent phone needs the emergency path. It begins without sound over WebRTC, and ends only after WebRTC has worked steadily:
+ * in a bad network single packets get through now and then, and must not switch off the path that works.
+ */
+class BackupSwitch(private val startedAt: Long) {
+    private var on = false
+    private var steadySince = startedAt
+
+    /** [heard]: last sound and heartbeat over WebRTC, 0 if there was nothing. */
+    fun needed(now: Long, heard: Long): Boolean {
+        if (heard <= 0 || now - heard >= LONGEST_GAP) steadySince = now
+        on = if (on) now - steadySince < STEADY_MS else now - maxOf(heard, startedAt) >= ParentLink.ALIVE_MS
+        return on
+    }
+
+    companion object {
+        /** Both are noticed every two seconds, so one may be missing. */
+        const val LONGEST_GAP = 4_500L
+        const val STEADY_MS = 8_000L
+    }
+}
+
+/** One way to play sound. It has to prove all the time that it plays. Other ways do not count: they may work while this one is dead. */
+class PlayWatch {
+    private var expectedSince = 0L
+    private var expectedAt = 0L
+    private var failedAt = 0L
+    private var restartedAt = -RESTART_PAUSE
+
+    /** True if it has to be started again now. */
+    fun restart(now: Long, expected: Boolean, playedAt: Long): Boolean {
+        if (!expected) {
+            expectedSince = now
+            // Long enough for a new connection after the repair. Without one there is nothing to play.
+            if (now - expectedAt > 40_000) failedAt = 0
+        } else expectedAt = now
+        if (playedAt > failedAt && now - playedAt < 1000) failedAt = 0
+        if (now - maxOf(playedAt, expectedSince) <= 5_000) return false
+        if (failedAt == 0L) failedAt = now
+        if (now - restartedAt < RESTART_PAUSE) return false
+        restartedAt = now
+        return true
+    }
+
+    fun failed(now: Long): Boolean = failedAt != 0L && now - failedAt > 10_000
+
+    private companion object { const val RESTART_PAUSE = 30_000L }
+}
+
+/**
  * The emergency path of the parent phone: if WebRTC does not get through, the baby phone sends sound and heartbeat in the same
  * encrypted envelopes as the signals, through LAN and servers. About a second late, no picture, no talking.
  * Pure logic, not thread safe. See PROTOCOL.md.
@@ -86,22 +135,27 @@ class BackupSender {
     private var n = 0
     private var until = 0L
     private var greetedAt = -GREETING_PAUSE
+    /** Ids of earlier interruptions. A parent phone never uses one again, but somebody may have recorded its requests. */
+    private val over = HashSet<String>()
 
     fun active(now: Long): Boolean = now < until
 
     /** What the request deserves: nothing, one message that only tells our id, or sound for the next seconds. */
     fun onAsk(now: Long, signal: Signal): Reply {
-        if (!active(now) && until > 0) { // old requests that somebody has recorded are worth nothing any more
+        if (!active(now) && until > 0 || over.size >= MOST_IDS) { // old requests that somebody has recorded are worth nothing any more
             until = 0
             sid = Crypto.randomId()
             n = 0
+            peer = ""
+            over.clear()
         }
         if (signal.to != sid) {
             if (now - greetedAt < GREETING_PAUSE) return Reply.NONE
             greetedAt = now
             return Reply.GREETING
         }
-        if (signal.sid == peer && signal.n <= lastAsk) return Reply.NONE
+        if (signal.sid in over || signal.sid == peer && signal.n <= lastAsk) return Reply.NONE
+        if (signal.sid != peer && peer.isNotEmpty()) over += peer
         peer = signal.sid
         lastAsk = signal.n
         until = now + PATIENCE
@@ -118,6 +172,7 @@ class BackupSender {
     companion object {
         const val PATIENCE = 8_000L
         const val GREETING_PAUSE = 500L
+        private const val MOST_IDS = 100
     }
 }
 
