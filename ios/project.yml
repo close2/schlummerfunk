@@ -1,0 +1,42 @@
+# The Xcode project is made from this file: xcodegen generate (see README.md).
+name: Schlummerfunk
+options:
+  bundleIdPrefix: monster.hexe
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+  developmentLanguage: en
+packages:
+  WebRTC:
+    url: https://github.com/webrtc-sdk/Specs.git
+    exactVersion: 150.7871.10
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  Schlummerfunk:
+    type: application
+    platform: iOS
+    scheme: {}
+    sources:
+      - path: App/Sources
+      # The same files as the Swift package, as part of the app itself.
+      - path: Protocol/Sources/SchlummerfunkProtocol
+        group: Protocol
+      - path: App/Resources
+    dependencies:
+      - package: WebRTC
+        product: WebRTC
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: monster.hexe.schlummerfunk
+        PRODUCT_NAME: schlummerfunk
+        INFOPLIST_FILE: App/Info.plist
+        CODE_SIGN_ENTITLEMENTS: App/Schlummerfunk.entitlements
+        CODE_SIGN_STYLE: Automatic
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ENABLE_BITCODE: "NO"
+        SWIFT_STRICT_CONCURRENCY: minimal

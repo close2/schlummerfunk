@@ -15,6 +15,9 @@
   So Cloudflare also sees the IP addresses of the phones, when they are connected and which two belong together. It cannot read the content,
   and sound and video do not pass through it. With your own server you decide whether Cloudflare is involved.
 - **Cloudflare's relay:** the operator of a server can use it instead of an own relay. Then encrypted sound and video pass through Cloudflare, too.
+- **A server that runs at Cloudflare:** instead of the program for an own machine, an operator can use [`cloudflare/`](../cloudflare/README.md). The default server does not.
+  Then Cloudflare itself connects the phones, in the EU unless the operator changes that. If its relay is open for everybody, it keeps for one day which access belongs to which
+  internet connection, under a scrambled name instead of the IP address, to lock out misuse. After a wrong relay key it remembers this name for up to ten minutes, against guessing.
 - **Watching in a browser** happens only with browsers that the baby phone has allowed by scanning their code. The connection is encrypted end to end,
   but the page comes from the server, so you have to trust its operator (and Cloudflare, if the server is behind it) not to change the page. The browser remembers the key until you press "Remove" there.
 - **Smart home:** off until you set it up. Then the phone sends the name of the baby, the state of the connection, noise, crying, movement and battery to the address you enter
@@ -23,4 +26,4 @@
 - **Sound recognition** runs on the baby phone itself. No sound is sent anywhere for it. The parent phone keeps a list of what was recognised ("dog", "crying") for two weeks.
 - The technical report leaves the phone only if you share it yourself.
 
-You can run [your own server](../DEPLOY.md), or none at all on a local network.
+You can run [your own server](../DEPLOY.md) or [your own copy at Cloudflare](../cloudflare/README.md), or none at all on a local network.

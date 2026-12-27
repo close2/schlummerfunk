@@ -2,7 +2,8 @@
 
 | Component | License |
 |---|---|
-| [WebRTC](https://webrtc.org), built by [webrtc-sdk](https://github.com/webrtc-sdk/android) | BSD-3-Clause, MIT |
+| [WebRTC](https://webrtc.org), built by webrtc-sdk for [Android](https://github.com/webrtc-sdk/android) and [iOS](https://github.com/webrtc-sdk/Specs) | BSD-3-Clause, MIT |
+| [swift-crypto](https://github.com/apple/swift-crypto) (only for the tests of the Swift protocol on Linux) | Apache-2.0 |
 | Kotlin, kotlinx.coroutines, kotlinx.serialization | Apache-2.0 |
 | AndroidX, Jetpack Compose | Apache-2.0 |
 | Material symbols (icons) | Apache-2.0 |

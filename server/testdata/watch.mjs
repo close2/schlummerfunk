@@ -129,7 +129,7 @@ async function baby(code) {
 let failed = 1;
 try {
   for (let i = 0; ; i++) {
-    try { await fetch('http://127.0.0.1:18081/json/version'); await fetch(origin + '/healthz'); break; } catch (e) { if (i > 50) throw e; await wait(200); }
+    try { await fetch('http://127.0.0.1:18081/json/version'); await fetch(origin + '/healthz'); break; } catch (e) { if (i > 200) throw e; await wait(200); }
   }
   const viewer = await page(origin + '/watch');
   await viewer.until('shows a code', `!!document.querySelector('canvas')?.dataset.code`);

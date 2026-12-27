@@ -1,0 +1,3 @@
+"NSCameraUsageDescription" = "Das Babyhandy sendet sein Bild an die gekoppelten Elternhandys, wenn sie danach fragen. Das Elternhandy scannt den Code des Babyhandys.";
+"NSLocalNetworkUsageDescription" = "Die beiden Handys finden einander in deinem WLAN, damit die Überwachung auch ohne Internet geht.";
+"NSMicrophoneUsageDescription" = "Das Babyhandy sendet den Ton des Zimmers an die gekoppelten Elternhandys. Das Elternhandy nutzt das Mikrofon nur, solange du „Zum Sprechen halten“ hältst.";
