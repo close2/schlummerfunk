@@ -280,16 +280,19 @@ func (h *Hub) relayAllowed(key string, ip netip.Prefix) (ok bool, code string) {
 	lim := h.guesses[ip]
 	if lim == nil {
 		if len(h.guesses) >= 10000 {
+			// Whoever has guessed least is forgotten, so nobody gets rid of the own limit by using many addresses.
+			var least netip.Prefix
+			most := -1.0
 			for k, l := range h.guesses {
-				if l.Tokens() >= 9.9 {
+				tokens := l.Tokens()
+				if tokens >= 9.9 {
 					delete(h.guesses, k)
+				} else if tokens > most {
+					least, most = k, tokens
 				}
 			}
 			if len(h.guesses) >= 10000 {
-				for k := range h.guesses {
-					delete(h.guesses, k)
-					break
-				}
+				delete(h.guesses, least)
 			}
 		}
 		lim = rate.NewLimiter(rate.Every(30*time.Second), 10)
