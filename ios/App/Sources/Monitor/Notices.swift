@@ -8,6 +8,7 @@ final class Notices: NSObject, UNUserNotificationCenterDelegate {
     private static let silence = "silence"
     private let center = UNUserNotificationCenter.current()
     private var shown: Set<AlarmReason> = []
+    private var shownTexts: Set<String> = []
     var onSilence: (() -> Void)?
     private(set) var allowed = false
 
@@ -54,10 +55,11 @@ final class Notices: NSObject, UNUserNotificationCenterDelegate {
     }
 
     /** [audible]: the app itself rings. If not, the message of the system has to. */
-    func showAlarm(_ reasons: Set<AlarmReason>, audible: Bool) {
-        if reasons == shown { return }
+    func showAlarm(_ reasons: Set<AlarmReason>, texts: Set<String>, audible: Bool) {
+        if reasons == shown && texts == shownTexts { return }
         let new = !reasons.isSubset(of: shown)
         shown = reasons
+        shownTexts = texts
         if reasons.isEmpty {
             center.removeDeliveredNotifications(withIdentifiers: [Notices.alarm])
             center.removePendingNotificationRequests(withIdentifiers: [Notices.alarm])
@@ -65,7 +67,7 @@ final class Notices: NSObject, UNUserNotificationCenterDelegate {
         }
         // Small things do not light up a dark bedroom.
         let important = reasons.contains { $0.urgent || $0 == .noise || $0 == .motion }
-        let c = content(L("alarm_title"), reasons.map(alarmText).sorted().joined(separator: ", "), loud: new && important && !audible)
+        let c = content(L("alarm_title"), texts.sorted().joined(separator: ", "), loud: new && important && !audible)
         if important { c.interruptionLevel = .timeSensitive }
         c.categoryIdentifier = Notices.alarm
         center.add(UNNotificationRequest(identifier: Notices.alarm, content: c, trigger: nil))

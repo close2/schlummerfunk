@@ -47,6 +47,9 @@ class Networks(private val context: Context, private val scope: CoroutineScope, 
     private val defaultCallback = Callback(false)
     private val wifiCallback = Callback(true)
 
+    /** Without any network nothing can be heard, whatever the other phone does. */
+    val online: Boolean get() = wifi != null || default != null || LanAddress.own().isNotEmpty() // or this phone is the hotspot
+
     fun start(forceWifi: Boolean) {
         forced = forceWifi
         manager.registerDefaultNetworkCallback(defaultCallback)

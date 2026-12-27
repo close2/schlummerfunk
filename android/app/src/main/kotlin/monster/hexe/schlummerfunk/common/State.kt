@@ -3,6 +3,7 @@ package monster.hexe.schlummerfunk.common
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import monster.hexe.schlummerfunk.protocol.AlarmReason
+import monster.hexe.schlummerfunk.protocol.Fault
 import monster.hexe.schlummerfunk.protocol.LinkHealth
 import monster.hexe.schlummerfunk.protocol.Mqtt
 import monster.hexe.schlummerfunk.protocol.Role
@@ -116,7 +117,9 @@ data class Settings(
 )
 
 @Serializable
-enum class Route { NONE, LOCAL, DIRECT, RELAY }
+enum class Route { NONE, LOCAL, DIRECT, RELAY,
+    /** Only sound, through the server or the local network, because WebRTC does not get through. */
+    BACKUP }
 
 @Serializable
 data class PairInfo(val id: String, val name: String, val role: Role, val server: String, val hasRelayKey: Boolean, val want: Want,
@@ -133,6 +136,8 @@ data class BabyState(
     val name: String,
     val health: LinkHealth = LinkHealth.WAITING,
     val secondsSilent: Int = 0,
+    /** While it is silent: whose network has failed. */
+    val fault: Fault = Fault.UNKNOWN,
     val route: Route = Route.NONE,
     val level: Float = -96f,
     val noisy: Boolean = false,

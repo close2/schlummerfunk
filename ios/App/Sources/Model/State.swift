@@ -88,7 +88,8 @@ struct Settings: Codable, Equatable {
     var home = Home()
 }
 
-enum Route: String, Codable { case none, local, direct, relay }
+/** backup: only sound, through the server or the local network, because WebRTC does not get through. */
+enum Route: String, Codable { case none, local, direct, relay, backup }
 
 struct PairInfo: Equatable, Identifiable {
     var id: String
@@ -116,6 +117,8 @@ struct BabyState: Equatable, Identifiable {
     var name: String
     var health = LinkHealth.waiting
     var secondsSilent = 0
+    /** While it is silent: whose network has failed. */
+    var fault = Fault.unknown
     var route = Route.none
     var level: Float = SILENCE_DB
     var noisy = false

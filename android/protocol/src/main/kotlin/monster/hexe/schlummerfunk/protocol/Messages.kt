@@ -37,6 +37,12 @@ data class Signal(
     val pub: String? = null,
     /** Of a `bye`: [BY_USER] if somebody has ended the monitoring on purpose. */
     val why: String? = null,
+    /** Of [SOUND]: what the `live` channel would carry. */
+    val live: List<Live>? = null,
+    /** Of [SOUND]: base64 of [OpusPackets]. */
+    val opus: String? = null,
+    /** Of [SOUND], instead of [opus]: the same with packets of [Adpcm]. */
+    val adpcm: String? = null,
 ) {
     val compatible: Boolean get() = v >= PROTOCOL_MIN_VERSION && min <= PROTOCOL_VERSION
 
@@ -48,6 +54,9 @@ data class Signal(
         const val RESTART = "restart"
         const val BYE = "bye"
         const val BY_USER = "user"
+        /** Emergency path, see [BackupAsker]: the parent phone asks for sound, the baby phone sends it. */
+        const val ASK = "ask"
+        const val SOUND = "snd"
         const val PAIR_REQUEST = "pair-req"
         const val PAIR_OK = "pair-ok"
         const val PAIR_NO = "pair-no"

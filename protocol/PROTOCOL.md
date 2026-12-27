@@ -25,10 +25,10 @@ The plaintext is a JSON object (a *signal*). Unknown fields and unknown `k` valu
 
 | Field | Meaning |
 |---|---|
-| `k` | kind: `hello`, `offer`, `answer`, `cand`, `restart`, `bye` |
+| `k` | kind: `hello`, `offer`, `answer`, `cand`, `restart`, `bye`, `ask`, `snd` |
 | `v` | highest protocol version the sender supports; `min` is the lowest |
 | `sid` | random session id of the sender |
-| `to` | session id of the receiver; all kinds but `hello` with another `to` are dropped |
+| `to` | session id of the receiver; all kinds but `hello` and `ask` with another `to` are dropped |
 | `name` | device name (`hello`, `offer`) |
 | `re` | `offer`: number of the offer; `answer`: number of the offer it answers |
 | `sdp` | `offer`, `answer` |
@@ -51,9 +51,29 @@ Devices use `min(v, peer v)`. If that is below either side's `min`, both show "p
 Signals may arrive through the LAN and the server at the same time. The receiver ignores duplicates:
 every signal has a counter `n` that grows within a `sid`, and a pair (`sid`, `n`) is handled once.
 
+After the end of a connection a client waits before it connects to the server again: a random time between half and all of a pause that
+doubles from 2 to 15 seconds, so that not all phones return in the same moment.
+
 The offer always has, in this order: audio (sendrecv), video (sendonly from the baby) and data.
 Tracks are attached and detached without renegotiation. The DTLS fingerprints travel inside
 the envelope, so the server cannot get between the devices.
+
+## Emergency path
+
+If the parent phone has received no sound over WebRTC for 6 seconds, it asks for it in the envelope, through LAN and server. It goes on trying to repair the session.
+It ends the emergency path by no longer asking, but only after WebRTC has worked steadily for 8 seconds: single packets that get through must not switch it off.
+
+1. parent → baby `ask`, every 2 seconds: `sid` is a random id for this interruption, `n` counts from 1, `to` is the `sid` of the baby phone's `snd`, missing until it is known.
+2. If `to` is not the current id, the baby phone answers with one `snd` without content (at most two per second). So a recorded `ask` switches nothing on. The parent then asks again at once.
+   As soon as another `sid` asks validly, the one before is refused for good.
+3. baby → parent `snd`, every second until 8 seconds after the last valid `ask`: `sid` (another id after every pause), `to`, `n` counts, `re` is the `n` of the last `ask`,
+   `live`: list of the messages that the `live` channel would carry, oldest first, `opus`: base64 of Opus packets, each with its length before it (2 bytes, big endian).
+   Every packet has 20 ms, one channel; at most 100 in a message. A phone without an encoder for Opus (some with Android 10) sends `adpcm` instead: the same with packets of
+   163 bytes, IMA ADPCM with 16 kHz: first sample (2 bytes, big endian), index of the step (1 byte), then 4 bits for each of the 320 samples, the earlier one in the higher bits.
+
+The parent drops a `snd` whose `n` has not grown, or whose `re` names no `ask` of the last 8 seconds: a recorded or late message must not look like a quiet baby.
+Both check `n` themselves, because these messages would push others out of the list of known (`sid`, `n`).
+A baby phone that does not know `ask` ignores it. Browsers get nothing this way.
 
 ## Data channels
 

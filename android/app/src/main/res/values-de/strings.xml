@@ -19,6 +19,9 @@
     <string name="alarm_title">Bitte nachsehen</string>
     <string name="silence">Stumm</string>
     <string name="alarm_connection">Keine Verbindung zum Babyhandy</string>
+    <string name="fault_here">Dieses Handy hat kein Netz</string>
+    <string name="fault_there">Das Babyhandy antwortet nicht. Dieses Handy ist online.</string>
+    <string name="fault_between">Das Babyhandy antwortet, aber es kommt kein Ton an</string>
     <string name="alarm_microphone">Das Mikrofon des Babyhandys funktioniert nicht</string>
     <string name="alarm_noise">Dein Baby ist wach</string>
     <string name="alarm_motion">Bewegung im Bild</string>
@@ -74,6 +77,8 @@
     <string name="route_local">lokales Netz</string>
     <string name="route_direct">direkt</string>
     <string name="route_relay">über Relay</string>
+    <string name="route_backup">Notweg</string>
+    <string name="backup_text">Die Handys können sich nicht direkt verbinden. Der Ton kommt auf einem anderen Weg, etwa eine Sekunde später. Kein Bild, kein Sprechen.</string>
     <string name="silent_for">Seit %1$d s nichts gehört</string>
     <string name="charging">lädt</string>
     <string name="baby_stopped">Überwachung wurde am Babyhandy beendet</string>

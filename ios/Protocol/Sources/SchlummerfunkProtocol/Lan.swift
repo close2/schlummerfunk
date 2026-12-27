@@ -21,7 +21,8 @@ final class LineConnection {
     let connection: NWConnection
     private let queue: DispatchQueue
     private var buffer = Data()
-    private var pending = 0
+    /** Lines that the system has not sent yet. */
+    private(set) var pending = 0
     private var closed = false
     private var lastSent = monotonicMs()
     private var lastRead = monotonicMs()
@@ -217,8 +218,8 @@ final class LanServer: LanServerLike {
         line.start()
     }
 
-    func send(topic: String, data: String) {
-        for g in guests.values where g.topic == topic { g.line.send(Frame(t: "msg", topic: topic, data: data)) }
+    func send(topic: String, data: String, late: Bool) {
+        for g in guests.values where g.topic == topic && (late || g.line.pending < 5) { g.line.send(Frame(t: "msg", topic: topic, data: data)) }
     }
 
     func disconnect(topic: String) {
@@ -289,9 +290,9 @@ final class LanClient: LanClientLike {
         line.start()
     }
 
-    func send(_ data: String) {
+    func send(_ data: String, answer: Bool) {
         if line.isClosed || line.connection.state != .ready { return }
-        if askedAt == 0 { askedAt = monotonicMs() }
+        if answer && askedAt == 0 { askedAt = monotonicMs() }
         line.send(Frame(t: "msg", topic: topic, data: data))
     }
 

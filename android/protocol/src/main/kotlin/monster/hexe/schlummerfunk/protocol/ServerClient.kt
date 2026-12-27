@@ -1,6 +1,7 @@
 package monster.hexe.schlummerfunk.protocol
 
 import java.util.concurrent.TimeUnit
+import kotlin.random.Random
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -43,11 +44,23 @@ class ServerClient(
 
     private val topics = LinkedHashMap<String, Role>()
     private var socket: WebSocket? = null
+    private var heardAt = 0L
     private val wake = Channel<Unit>(Channel.CONFLATED)
     private var job: Job? = null
 
     var connected = false
         private set
+
+    /** Somebody waits for the other phone. Then a dead connection must be noticed sooner, and it must be clear whether the server answers. */
+    var urgent = false
+        set(value) {
+            if (value && !field) urgentSince = now()
+            field = value
+        }
+    private var urgentSince = 0L
+
+    /** The server has answered within this time. */
+    fun heardWithin(ms: Long): Boolean = connected && now() - heardAt <= ms
 
     fun start() {
         if (job == null) job = scope.launch { run() }
@@ -69,7 +82,11 @@ class ServerClient(
         send(Frame("leave", topic = topic))
     }
 
-    fun send(topic: String, data: String) = send(Frame("msg", topic = topic, data = data))
+    /** [late]: worthless if it arrives late, so it does not join a queue. */
+    fun send(topic: String, data: String, late: Boolean = true) {
+        if (!late && (socket?.queueSize() ?: 0) > MAX_QUEUE) return
+        send(Frame("msg", topic = topic, data = data))
+    }
 
     /** After a network change the old connection is dead, but nobody tells. */
     fun reconnect() {
@@ -91,11 +108,11 @@ class ServerClient(
     }
 
     private suspend fun run() {
-        var pause = 1000L
+        var pause = FIRST_PAUSE
         while (scope.isActive) {
-            if (session()) pause = 1000L
-            withTimeoutOrNull(pause) { wake.receive() }
-            pause = (pause * 2).coerceAtMost(15_000)
+            if (session()) pause = FIRST_PAUSE
+            withTimeoutOrNull(spread(pause)) { wake.receive() }
+            pause = (pause * 2).coerceAtMost(LONGEST_PAUSE)
         }
     }
 
@@ -143,6 +160,7 @@ class ServerClient(
                 val time = now()
                 next?.getOrNull()?.let {
                     lastHeard = time
+                    heardAt = time
                     if (it.t == "welcome") {
                         reached = true
                         connected = true
@@ -158,9 +176,9 @@ class ServerClient(
                         try { handle(it) } catch (e: RuntimeException) { listener.onServerError(this, "message ${it.t}: $e") }
                     }
                 }
-                if (time - lastHeard > SILENCE_LIMIT) return reached
+                if (time - lastHeard > SILENCE_LIMIT || urgent && connected && time - maxOf(lastHeard, urgentSince) > URGENT_SILENCE) return reached
                 if (!connected) continue
-                if (time - lastPing >= PING_PAUSE) {
+                if (time - lastPing >= if (urgent) URGENT_PING else PING_PAUSE) {
                     lastPing = time
                     send(Frame("ping"))
                 }
@@ -190,6 +208,17 @@ class ServerClient(
     companion object {
         const val PING_PAUSE = 25_000L
         const val SILENCE_LIMIT = 40_000L
+        /** With at least two unanswered pings before the end. */
+        const val URGENT_PING = 5_000L
+        const val URGENT_SILENCE = 15_000L
+        const val FIRST_PAUSE = 2_000L
+        const val LONGEST_PAUSE = 15_000L
+        /** Bytes. */
+        private const val MAX_QUEUE = 32_000L
+
+        /** Somewhere between half and all of it: after a restart of the server not all phones must come back in the same moment. */
+        fun spread(pause: Long): Long = Random.nextLong(pause / 2, pause + 1)
+
         const val ICE_REFRESH = 6 * 3600_000L
         const val ICE_RETRY = 10 * 60_000L
 

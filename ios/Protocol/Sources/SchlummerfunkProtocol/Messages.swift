@@ -40,11 +40,19 @@ struct Signal: Codable, Equatable {
     var pub: String?
     /** Of a `bye`: `byUser` if somebody has ended the monitoring on purpose. */
     var why: String?
+    /** Of `sound`: what the `live` channel would carry. */
+    var live: [Live]?
+    /** Of `sound`: base64 of `OpusPackets`. */
+    var opus: String?
+    /** Of `sound`, instead of `opus`: the same with packets of `Adpcm`. */
+    var adpcm: String?
 
     var compatible: Bool { v >= PROTOCOL_MIN_VERSION && min <= PROTOCOL_VERSION }
 
     static let hello = "hello", offer = "offer", answer = "answer", candidate = "cand", restart = "restart", bye = "bye"
     static let byUser = "user"
+    /** Emergency path, see `BackupAsker`: the parent phone asks for sound, the baby phone sends it. */
+    static let ask = "ask", sound = "snd"
     static let pairRequest = "pair-req", pairOk = "pair-ok", pairNo = "pair-no"
 
     /** A signal of the current protocol version. */
@@ -58,7 +66,7 @@ extension Signal {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.init(k: c.get(.k) ?? "", v: c.get(.v) ?? 0, min: c.get(.min) ?? 0, sid: c.get(.sid) ?? "", to: c.get(.to), n: c.get(.n) ?? 0,
             name: c.get(.name), re: c.get(.re), sdp: c.get(.sdp), cand: c.get(.cand), mid: c.get(.mid), mline: c.get(.mline),
-            pub: c.get(.pub), why: c.get(.why))
+            pub: c.get(.pub), why: c.get(.why), live: c.get(.live), opus: c.get(.opus), adpcm: c.get(.adpcm))
     }
 }
 

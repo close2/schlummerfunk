@@ -22,11 +22,16 @@
 
 LAN and server are tried at the same time. ICE picks the best path: local, IPv6, direct IPv4, a port opened
 on the router (opt-in), relay (with the server owner's key, or open for everybody within limits). After a network change the session is repaired by an ICE restart, then rebuilt.
-Retrying never stops; the longest pause is 15 seconds.
+Retrying never stops; the longest pause is 15 seconds. Pauses before connecting to a server are random, so that not all phones return at once.
+
+If WebRTC does not get through for 6 seconds, for example in a network without UDP and without a relay, the sound takes an **emergency path**: Opus in the encrypted messages
+that otherwise set up the connection, over server and LAN. It is about a second late and needs 50 kbit/s (120 if a phone with Android 10 has no encoder for Opus). No picture, no talking, no remote control. The parent phone
+says so, and changes back when WebRTC has worked steadily for 8 seconds. Every message proves that it is new, so a server cannot play an old quiet night to the parents.
 
 ## Alarms on the parent phone
 
 Heartbeat every 2 s: warning after 10 s without one, alarm after 30 s. Missing audio packets count like a missing heartbeat.
+The alarm says whose network has failed, if that is known: this phone has no network; the server answers here, but the baby phone does not; or the baby phone answers and only its sound is missing.
 Also: silenced or dead microphone, low battery on either phone, unplugged charger, overheating.
 The alarm must not wake the baby without need. Only a lost connection, a dead microphone and an overheated phone ring the real alarm,
 which rises from quiet to the volume set in the app within 30 s. Batteries and the like chime softly. A baby phone that

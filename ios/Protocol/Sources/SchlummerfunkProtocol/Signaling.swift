@@ -12,7 +12,8 @@ protocol LanClientLike: AnyObject {
     /** The literal address that the connection really uses, once it is known. */
     var resolved: HostPort? { get }
     func start()
-    func send(_ data: String)
+    /** `answer`: the other phone will certainly answer. */
+    func send(_ data: String, answer: Bool)
     func close()
     /** For how long messages have not been answered. A dead connection can look alive for minutes. */
     func unansweredMs() -> Int64
@@ -20,7 +21,8 @@ protocol LanClientLike: AnyObject {
 
 protocol LanServerLike: AnyObject {
     var port: Int { get }
-    func send(topic: String, data: String)
+    /** `late`: worthless if it arrives late, so it does not join a queue. */
+    func send(topic: String, data: String, late: Bool)
     func disconnect(topic: String)
     func close()
 }
@@ -43,7 +45,7 @@ private final class DeadLanClient: LanClientLike {
     private let onClosed: (LanClientLike) -> Void
     init(_ address: LanAddress, _ onClosed: @escaping (LanClientLike) -> Void) { self.address = address; self.onClosed = onClosed }
     func start() { onClosed(self) }
-    func send(_ data: String) {}
+    func send(_ data: String, answer: Bool) {}
     func close() {}
     func unansweredMs() -> Int64 { 0 }
 }
@@ -77,6 +79,7 @@ final class Signaling: ServerClientListener {
         let filter = SignalFilter()
         var clients: [LanAddress: LanClientLike] = [:]
         var online = false
+        var urgent = false
 
         init(id: String, keys: PairKeys, server: String, relayKey: String?, lan: Set<HostPort>) {
             self.id = id; self.keys = keys; self.server = server; self.relayKey = relayKey; self.lan = lan
@@ -175,9 +178,24 @@ final class Signaling: ServerClientListener {
                 servers[key] = client
                 client.start()
             }
+            updateUrgent(client)
             client.join(peer.keys.serverTopic, role)
         }
     }
+
+    /** The other phone is missing: find out quickly whether the servers still answer. */
+    func setUrgent(_ id: String, _ on: Bool) {
+        guard let peer = peer(id), peer.urgent != on else { return }
+        peer.urgent = on
+        clients(peer).forEach(updateUrgent)
+    }
+
+    private func updateUrgent(_ client: ServerClient) {
+        client.urgent = peers.contains { p in p.urgent && clients(p).contains { $0 === client } }
+    }
+
+    /** A server has answered just now, so this phone is online. */
+    func serverAnswers(_ id: String) -> Bool { clients(id).contains { $0.heardWithin(Fault.recentMs) } }
 
     func onOtherServers(_ client: ServerClient, urls: [String]) {
         // Only the server that the user has chosen may name others: they get the relay key, too.
@@ -197,6 +215,7 @@ final class Signaling: ServerClientListener {
     func remove(_ id: String) {
         guard let peer = peer(id) else { return }
         peers.removeAll { $0 === peer }
+        self.clients(peer).forEach(updateUrgent)
         lanServer?.disconnect(topic: peer.keys.lanTopic)
         let clients = Array(peer.clients.values)
         peer.clients.removeAll()
@@ -281,13 +300,14 @@ final class Signaling: ServerClientListener {
         let connected = clients(peer).filter { $0.connected }
         if !connected.isEmpty {
             let data = peer.keys.seal(signal, sender: role, topic: peer.keys.serverTopic)
-            connected.forEach { $0.send(topic: peer.keys.serverTopic, data: data) }
+            connected.forEach { $0.send(topic: peer.keys.serverTopic, data: data, late: signal.k != Signal.sound) }
         }
         let lan = peer.keys.lanTopic
-        if role == .baby { lanServer?.send(topic: lan, data: peer.keys.seal(signal, sender: role, topic: lan)) }
+        if role == .baby { lanServer?.send(topic: lan, data: peer.keys.seal(signal, sender: role, topic: lan), late: signal.k != Signal.sound) }
         else if !peer.clients.isEmpty {
             let data = peer.keys.seal(signal, sender: role, topic: lan)
-            peer.clients.values.forEach { $0.send(data) }
+            // An older baby phone does not know this question, and its silence does not mean that the connection is dead.
+            peer.clients.values.forEach { $0.send(data, answer: signal.k != Signal.ask) }
         }
     }
 
@@ -321,7 +341,8 @@ final class Signaling: ServerClientListener {
 
     private func deliver(_ id: String, _ signal: Signal) {
         guard let peer = peer(id) else { return }
-        if peer.filter.isNew(signal) { listener?.onSignal(id: id, signal: signal) }
+        // The emergency path counts by itself, and would push everything else out of this memory.
+        if signal.k == Signal.ask || signal.k == Signal.sound || peer.filter.isNew(signal) { listener?.onSignal(id: id, signal: signal) }
     }
 
     private func byServerTopic(_ client: ServerClient, _ topic: String) -> Peer? {

@@ -305,6 +305,7 @@ Phones that have never reached the first server do not know the others. The name
 
 Only phones that cannot connect directly use the relay, never phones in the same Wi-Fi.
 
+- **Emergency path:** phones that cannot connect at all, not even through a relay, send the sound through `/v1/ws`: about 50 kbit/s in and out for each parent phone, while that lasts. No setting is needed.
 - **Traffic:** listening costs about 65 kbit/s, which is 0.3 GB in 10 hours and about 9 GB a month for one parent phone that is relayed every night.
   Video costs up to 1 Mbit/s more, or 0.5 GB an hour. Every byte comes in once and goes out once.
 - **Processor:** measured on an old server processor (EPYC 7301): about 300 listening phones or 100 video streams for each core.
