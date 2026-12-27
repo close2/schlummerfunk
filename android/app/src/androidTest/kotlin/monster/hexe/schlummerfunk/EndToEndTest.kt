@@ -136,7 +136,7 @@ class EndToEndTest {
             store.update { d -> d.copy(pairs = d.pairs.map { it.copy(relayKey = key) }) }
             store.data.pairs.forEach { signaling.setRelayKey(it.id, key) }
         }
-        override fun onServerError(url: String, code: String) {}
+        override fun onServerError(url: String, code: String, id: String?) {}
     }
 
     private fun eventually(what: String, seconds: Int = 30, check: () -> Boolean) {

@@ -11,7 +11,7 @@ protocol ServerClientListener: AnyObject {
     func onIceServers(_ client: ServerClient, servers: [IceServer], relay: Bool, video: Int?)
     /** The relay for everybody has another limit now. */
     func onVideoLimit(_ client: ServerClient, video: Int)
-    func onServerError(_ client: ServerClient, code: String)
+    func onServerError(_ client: ServerClient, code: String, topic: String?)
     /** The operator has more servers, which can take over. */
     func onOtherServers(_ client: ServerClient, urls: [String])
 }
@@ -183,7 +183,7 @@ final class ServerClient {
         case "msg": if let topic = frame.topic, let data = frame.data { listener?.onMessage(self, topic: topic, data: data) }
         case "ice": listener?.onIceServers(self, servers: frame.servers ?? [], relay: frame.relay == true, video: frame.video)
         case "relay": if let video = frame.video { listener?.onVideoLimit(self, video: video) }
-        case "error": listener?.onServerError(self, code: frame.code ?? "unknown")
+        case "error": listener?.onServerError(self, code: frame.code ?? "unknown", topic: frame.topic)
         default: break
         }
     }

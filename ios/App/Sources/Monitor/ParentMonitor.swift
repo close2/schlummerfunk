@@ -663,7 +663,7 @@ final class ParentMonitor: Monitor {
 
         /** The baby phone passes on a key that works. An own one that works as well stays. */
         private func useRelayKey(_ key: String) {
-            if !(16...300).contains(key.count) || key == pair?.relayKey || m.signaling.hasRelay(id) { return }
+            if !(16...300).contains(key.count) || key == pair?.relayKey || m.signaling.keyAccepted(id) { return }
             update { $0.relayKey = key }
             m.signaling.setRelayKey(id, key)
         }

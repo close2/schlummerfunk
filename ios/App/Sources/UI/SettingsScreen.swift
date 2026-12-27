@@ -60,6 +60,10 @@ struct SettingsScreen: View {
             new.home = engine.state.settings.home // has its own way to be saved
             if loaded && serverOk && keyOk && new != engine.state.settings { engine.save(new) }
         }
+        .onChange(of: s.allowVideo) { on in
+            // Without the question the camera would stay off, although it is switched on here.
+            if loaded && on && state.role == .baby && !Permissions.cameraAsked { Permissions.askCamera { _ in engine.save(engine.state.settings) } }
+        }
         .sheet(isPresented: $profile, onDismiss: { s.babyName = engine.state.settings.babyName; s.babySymbol = engine.state.settings.babySymbol; s.babyPhoto = engine.state.settings.babyPhoto }) {
             ProfileScreen(pair: nil)
         }

@@ -51,6 +51,13 @@ final class ReachTests: XCTestCase {
         XCTAssertTrue(isWebLink("https://example.org/a?b=c"))
     }
 
+    func testMatrixServers() {
+        for u in ["https://matrix.example.org", "https://matrix.example.org:8448/subpath"] { XCTAssertTrue(Matrix.isHomeserverUrl(u), u) }
+        for u in ["http://matrix.example.org", "https://user:pw@matrix.example.org", "https://matrix.example.org?x=1", "https://matrix.example.org#f"] {
+            XCTAssertFalse(Matrix.isHomeserverUrl(u), u)
+        }
+    }
+
     func testFiles() throws {
         let root = temporaryFolder()
         defer { try? FileManager.default.removeItem(at: root) }

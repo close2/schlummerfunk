@@ -23,7 +23,7 @@ class Signaling(
         /** The other phone may be there now. */
         fun onReachable(id: String)
         fun onStateChanged()
-        fun onServerError(url: String, code: String)
+        fun onServerError(url: String, code: String, id: String? = null)
         /** [others] take over if [url] fails. To be stored and passed to the constructor next time. */
         fun onOtherServers(url: String, others: List<String>) {}
     }
@@ -242,5 +242,6 @@ class Signaling(
         listener.onStateChanged()
     }
 
-    override fun onServerError(client: ServerClient, code: String) = listener.onServerError(client.url, code)
+    override fun onServerError(client: ServerClient, code: String, topic: String?) =
+        listener.onServerError(client.url, code, topic?.let { byServerTopic(client, it)?.id })
 }

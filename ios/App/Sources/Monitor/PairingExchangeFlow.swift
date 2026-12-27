@@ -187,5 +187,10 @@ final class Pairing {
         }
     }
 
+    /** Another device has taken the baby phone's place on the server: someone with the code is trying to get in between. */
+    func onReplaced() {
+        if role == .baby && !viewer && !finished { finish(.invalid) }
+    }
+
     func close() { signaling.remove(Pairing.id) }
 }

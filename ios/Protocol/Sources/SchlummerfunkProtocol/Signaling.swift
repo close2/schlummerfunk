@@ -53,7 +53,8 @@ protocol SignalingListener: AnyObject {
     /** The other phone may be there now. */
     func onReachable(id: String)
     func onStateChanged()
-    func onServerError(url: String, code: String)
+    /** `id`: the pair that it is about, if the server says so. */
+    func onServerError(url: String, code: String, id: String?)
     /** `others` take over if `url` fails. To be stored and passed to the constructor next time. */
     func onOtherServers(url: String, others: [String])
 }
@@ -351,5 +352,7 @@ final class Signaling: ServerClientListener {
         listener?.onStateChanged()
     }
 
-    func onServerError(_ client: ServerClient, code: String) { listener?.onServerError(url: client.url, code: code) }
+    func onServerError(_ client: ServerClient, code: String, topic: String?) {
+        listener?.onServerError(url: client.url, code: code, id: topic.flatMap { byServerTopic(client, $0)?.id })
+    }
 }

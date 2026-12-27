@@ -5,10 +5,41 @@ import FoundationNetworking
 
 /** Small requests to web services. */
 enum Http {
-    private final class NoRedirects: NSObject, URLSessionTaskDelegate {
+    private static let maxBytes = 512 * 1024
+
+    /** Collects answers, but no endless ones. */
+    private final class Loader: NSObject, URLSessionDataDelegate {
+        typealias Done = (HTTPURLResponse?, Data) -> Void
+        private let follow: Bool
+        private let lock = NSLock()
+        private var loads: [Int: (data: Data, done: Done)] = [:]
+        init(follow: Bool) { self.follow = follow }
+
+        func start(_ task: URLSessionTask, _ done: @escaping Done) {
+            lock.lock()
+            loads[task.taskIdentifier] = (Data(), done)
+            lock.unlock()
+            task.resume()
+        }
+
         func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                         newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-            completionHandler(nil)
+            completionHandler(follow ? request : nil)
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+            lock.lock()
+            let size = (loads[dataTask.taskIdentifier]?.data.count ?? 0) + data.count
+            if size <= Http.maxBytes { loads[dataTask.taskIdentifier]?.data.append(data) }
+            lock.unlock()
+            if size > Http.maxBytes { dataTask.cancel() } // ends with an error
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            lock.lock()
+            let load = loads.removeValue(forKey: task.taskIdentifier)
+            lock.unlock()
+            load?.done(error == nil ? task.response as? HTTPURLResponse : nil, load?.data ?? Data())
         }
     }
 
@@ -21,8 +52,10 @@ enum Http {
         return c
     }
 
-    private static let following = URLSession(configuration: configuration())
-    private static let plain = URLSession(configuration: configuration(), delegate: NoRedirects(), delegateQueue: nil)
+    private static let followLoader = Loader(follow: true)
+    private static let plainLoader = Loader(follow: false)
+    private static let following = URLSession(configuration: configuration(), delegate: followLoader, delegateQueue: nil)
+    private static let plain = URLSession(configuration: configuration(), delegate: plainLoader, delegateQueue: nil)
 
     /** Status and answer. The answer is empty if the status is an error. Nil: no connection. */
     static func request(_ url: String, body: String? = nil, headers: [String: String] = [:], type: String = "application/json",
@@ -37,11 +70,12 @@ enum Http {
         }
         let request = r
         return await withCheckedContinuation { done in
-            (follow ? following : plain).dataTask(with: request) { data, response, _ in
-                guard let http = response as? HTTPURLResponse else { return done.resume(returning: nil) }
+            let task = (follow ? following : plain).dataTask(with: request)
+            (follow ? followLoader : plainLoader).start(task) { http, data in
+                guard let http = http else { return done.resume(returning: nil) }
                 let ok = (200...299).contains(http.statusCode)
-                done.resume(returning: (http.statusCode, ok ? String(decoding: data ?? Data(), as: UTF8.self) : ""))
-            }.resume()
+                done.resume(returning: (http.statusCode, ok ? String(decoding: data, as: UTF8.self) : ""))
+            }
         }
     }
 

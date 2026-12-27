@@ -22,6 +22,7 @@ final class SignalingTests: XCTestCase {
         private var _others: [String: [String]] = [:]
         private var _signals: [Signal] = []
         private var _errors: [String] = []
+        private var _errorIds: [String?] = []
         private var _reachable = 0
         private(set) var signaling: Signaling!
         private let sequence = SignalSequence()
@@ -36,13 +37,14 @@ final class SignalingTests: XCTestCase {
         var others: [String: [String]] { locked { _others } }
         var signals: [Signal] { locked { _signals } }
         var errors: [String] { locked { _errors } }
+        var errorIds: [String?] { locked { _errorIds } }
         var reachable: Int { locked { _reachable } }
 
         func onSignal(id: String, signal: Signal) { locked { _signals.append(signal) } }
         func onReachable(id: String) { locked { _reachable += 1 } }
         func onStateChanged() {}
         func onOtherServers(url: String, others: [String]) { locked { _others[url] = others } }
-        func onServerError(url: String, code: String) { locked { _errors.append(code) } }
+        func onServerError(url: String, code: String, id: String?) { locked { _errors.append(code); _errorIds.append(id) } }
         func send(_ k: String) { queue.sync { signaling.send("p", sequence.number(Signal(k: k, v: 1, min: 1, sid: role.wire))) } }
     }
 
@@ -125,6 +127,14 @@ final class SignalingTests: XCTestCase {
         XCTAssertTrue(onThread { baby.signaling.hasRelay("p") }); XCTAssertFalse(onThread { parent.signaling.hasRelay("p") })
         XCTAssertTrue(parent.errors.contains("bad-relay-key"))
         XCTAssertTrue(onThread { baby.signaling.keyAccepted("p") })
+
+        // Another device takes the baby phone's place: it hears about it, and for which pair.
+        let thief = phone(.baby)
+        onThread { thief.signaling.add(id: "p", keys: key, server: url, relayKey: nil) }
+        eventually("replaced") { baby.errors.contains("replaced") && baby.errorIds.contains("p") }
+        let seen = (baby.reachable, parent.reachable)
+        onThread { thief.signaling.remove("p"); baby.signaling.joinAgain("p") }
+        eventually("back again") { baby.reachable > seen.0 && parent.reachable > seen.1 }
 
         // The server restarts: both come back without help.
         let before = parent.reachable
@@ -269,6 +279,26 @@ final class SignalingTests: XCTestCase {
         XCTAssertEqual((0..<20).map { "m\($0)" }, baby.signals.map { $0.k })
     }
 
+    func testWebAnswersHaveALimit() async throws {
+        let listener = try NWListener(using: .tcp, on: .any)
+        listener.newConnectionHandler = { c in
+            c.start(queue: .global())
+            c.receive(minimumIncompleteLength: 1, maximumLength: 4096) { data, _, _, _ in
+                let size = String(decoding: data ?? Data(), as: UTF8.self).contains("/big") ? 600 * 1024 : 1000
+                let head = "HTTP/1.1 200 OK\r\nContent-Length: \(size)\r\nConnection: close\r\n\r\n"
+                c.send(content: Data(head.utf8) + Data(repeating: 97, count: size), completion: .contentProcessed { _ in })
+            }
+        }
+        listener.start(queue: .global())
+        defer { listener.cancel() }
+        eventually("port") { (listener.port?.rawValue ?? 0) > 0 }
+        let url = "http://127.0.0.1:\(listener.port!.rawValue)"
+        let small = await Http.request(url + "/small")
+        XCTAssertEqual(200, small?.status); XCTAssertEqual(1000, small?.body.count)
+        let big = await Http.request(url + "/big")
+        XCTAssertNil(big)
+    }
+
     func testStrangersOnTheLanAreThrownOut() {
         let lock = NSLock()
         var got: [String] = []
@@ -324,6 +354,10 @@ final class SignalingTests: XCTestCase {
         XCTAssertTrue(talk([String(repeating: "x", count: 70_000)]), "only noise")
         XCTAssertTrue(talk([], slowly: true), "slow noise")
         lock.lock(); XCTAssertTrue(got.isEmpty); lock.unlock()
+        // Many silent connections must not lock out a paired phone.
+        let flood = (0..<30).map { _ in NWConnection(host: "127.0.0.1", port: port, using: .tcp) }
+        flood.forEach { $0.start(queue: DispatchQueue(label: "flood")) }
+        defer { flood.forEach { $0.cancel() } }
         let good = Frame(t: "msg", data: key.seal(Signal(k: "hello", sid: "a"), sender: .parent, topic: key.lanTopic))
         XCTAssertFalse(talk([Frame(t: "join", topic: key.lanTopic).encode(), good.encode()]), "a paired phone may stay")
         lock.lock(); XCTAssertEqual(1, got.count); lock.unlock()

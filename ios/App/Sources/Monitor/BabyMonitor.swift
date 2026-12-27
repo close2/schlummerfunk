@@ -160,6 +160,7 @@ final class BabyMonitor: Monitor, SessionListener {
     }
 
     private func build() {
+        mic.reset()
         let r = Rtc(role: .baby, onPlayed: { _, _ in }, onSamples: { [weak self] samples, rate in
             self?.tapWorks = true
             self?.heard(samples, rate)
@@ -333,7 +334,7 @@ final class BabyMonitor: Monitor, SessionListener {
                 sessions.forEach { $0.session.send(Ctl(k: Ctl.event, name: "videoOff")) }
             }
             // The system has muted the microphone, for example for a phone call, or its audio service has crashed.
-            if !ok && status != .ok && (lastRebuild == 0 || now - lastRebuild > (status == .dead ? 60_000 : 300_000)) {
+            if !unknown && !ok && status != .ok && (lastRebuild == 0 || now - lastRebuild > (status == .dead ? 60_000 : 300_000)) {
                 Diag.log("microphone is \(status.rawValue), starting audio again")
                 lastRebuild = now
                 ownMicrophone?.stop() // the next tick starts it again

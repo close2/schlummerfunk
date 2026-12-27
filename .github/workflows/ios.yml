@@ -1,6 +1,6 @@
 name: ios
 on:
-  push: { branches: [main, ios], paths: ["ios/**", "server/**", "protocol/**", ".github/workflows/ios.yml"] }
+  push: { branches: [main], paths: ["ios/**", "server/**", "protocol/**", ".github/workflows/ios.yml"] }
   pull_request: { paths: ["ios/**", "server/**", "protocol/**"] }
   workflow_dispatch:
 permissions: { contents: read }

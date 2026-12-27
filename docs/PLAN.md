@@ -14,7 +14,8 @@
 | Android app (10 or newer), `monster.hexe.schlummerfunk` | Kotlin, Compose, WebRTC, no Google services |
 | `android/protocol` | pure Kotlin: messages, encryption, connection and alarm logic, tested without a phone |
 | `android/app` | service in its own process (`monitor`), WebRTC (`connection`), user interface (`ui`) |
-| Server | Go: signaling, STUN, optional relay. See [DEPLOY.md](../DEPLOY.md) |
+| Default server | Cloudflare: Worker, Durable Object, STUN, optional relay. No machine to look after. See [cloudflare/](../cloudflare/README.md) |
+| Own server | Go: signaling, STUN, optional relay. See [DEPLOY.md](../DEPLOY.md). Also used by the tests of the relay |
 | iPhone app (16 or newer), [`ios/`](../ios) | Swift, SwiftUI, WebRTC. Shares [the protocol](../protocol/PROTOCOL.md), its test vectors and the texts, not code. [What an iPhone does not allow](../ios/README.md#what-an-iphone-does-not-allow) |
 
 ## Connection

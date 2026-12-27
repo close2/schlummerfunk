@@ -492,9 +492,10 @@ final class Engine: ObservableObject, SignalingListener {
         store.update { $0.otherServers[url] = others }
     }
 
-    func onServerError(url: String, code: String) {
+    func onServerError(url: String, code: String, id: String?) {
         Diag.log("server says: \(code)")
         if code == "bad-relay-key" { relayKeyRejected = true }
+        if code == "replaced" && id == Pairing.id { pairing?.onReplaced() }
         dirty = true
     }
 

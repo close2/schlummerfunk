@@ -686,7 +686,7 @@ class ParentMonitor(
 
         /** The baby phone passes on a key that works. An own one that works as well stays. */
         private fun useRelayKey(key: String) {
-            if (key.length !in 16..300 || key == pair?.relayKey || signaling.hasRelay(id)) return
+            if (key.length !in 16..300 || key == pair?.relayKey || signaling.keyAccepted(id)) return
             store.update { d -> d.copy(pairs = d.pairs.map { if (it.id == id) it.copy(relayKey = key) else it }) }
             signaling.setRelayKey(id, key)
         }

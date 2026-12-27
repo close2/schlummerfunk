@@ -114,12 +114,15 @@ final class LineConnection {
 /** The baby phone's side of the LAN connection. Announces itself by DNS-SD if `announce` is set. */
 final class LanServer: LanServerLike {
     private static let maxConnections = 24
+    private static let maxUnprovenPerAddress = 4
 
     private final class Guest {
         let line: LineConnection
+        let address: NWEndpoint.Host?
+        let number: Int
         var topic = ""
         var proven = false
-        init(_ line: LineConnection) { self.line = line }
+        init(_ line: LineConnection, _ address: NWEndpoint.Host?, _ number: Int) { self.line = line; self.address = address; self.number = number }
     }
 
     private let queue: DispatchQueue
@@ -130,6 +133,7 @@ final class LanServer: LanServerLike {
     private let firstMessageMs: Int64
     private var listener: NWListener?
     private var guests: [ObjectIdentifier: Guest] = [:]
+    private var served = 0
     private var closed = false
     /** 0 until the system has opened it. */
     private(set) var port = 0
@@ -176,9 +180,20 @@ final class LanServer: LanServerLike {
     }
 
     private func serve(_ connection: NWConnection) {
-        if closed || guests.count >= LanServer.maxConnections { return connection.cancel() }
+        if closed { return connection.cancel() }
+        var address: NWEndpoint.Host?
+        if case .hostPort(let host, _) = connection.endpoint { address = host }
+        // Strangers must not lock out a paired phone, so the oldest one that has not proven that it knows the key makes room.
+        let strangers = guests.values.filter { !$0.proven }.sorted { $0.number < $1.number }
+        let same = strangers.filter { $0.address == address }
+        if same.count >= LanServer.maxUnprovenPerAddress { same[0].line.close() }
+        if guests.count >= LanServer.maxConnections {
+            guard let oldest = strangers.first(where: { !$0.line.isClosed }) else { return connection.cancel() }
+            oldest.line.close()
+        }
+        served += 1
         let line = LineConnection(connection, queue: queue)
-        let guest = Guest(line)
+        let guest = Guest(line, address, served)
         let id = ObjectIdentifier(guest)
         guests[id] = guest
         line.deadline = monotonicMs() + firstMessageMs

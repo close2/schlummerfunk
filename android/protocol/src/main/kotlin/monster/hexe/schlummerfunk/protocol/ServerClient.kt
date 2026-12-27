@@ -36,7 +36,7 @@ class ServerClient(
         fun onIceServers(client: ServerClient, servers: List<IceServer>, relay: Boolean, video: Int?)
         /** The relay for everybody has another limit now. */
         fun onVideoLimit(client: ServerClient, video: Int)
-        fun onServerError(client: ServerClient, code: String)
+        fun onServerError(client: ServerClient, code: String, topic: String? = null)
         /** The operator has more servers, which can take over. */
         fun onOtherServers(client: ServerClient, urls: List<String>)
     }
@@ -181,7 +181,7 @@ class ServerClient(
             "msg" -> listener.onMessage(this, frame.topic ?: return, frame.data ?: return)
             "ice" -> listener.onIceServers(this, frame.servers.orEmpty(), frame.relay == true, frame.video)
             "relay" -> listener.onVideoLimit(this, frame.video ?: return)
-            "error" -> listener.onServerError(this, frame.code ?: "unknown")
+            "error" -> listener.onServerError(this, frame.code ?: "unknown", frame.topic)
         }
     }
 

@@ -3,6 +3,9 @@
 Audience: the person or agent who runs the infrastructure. This describes **what the server expects**.
 How it is packaged (container, LXC, VM, plain service) is your decision.
 
+**Without a server of your own:** [`cloudflare/`](cloudflare/README.md) does the same with Cloudflare's services and needs much less care. The default server uses it.
+The rest of this page is about the program for your own machine.
+
 ## What it is
 
 One static Go binary. No database, nothing to back up and nothing to migrate. Only a relay with a monthly limit has a state:

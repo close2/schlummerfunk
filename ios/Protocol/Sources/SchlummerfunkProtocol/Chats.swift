@@ -110,6 +110,11 @@ enum Matrix {
         text.count <= 255 && text.range(of: "^@[^:\\s/]+:[A-Za-z0-9.-]+(:\\d{1,5})?$", options: .regularExpression) != nil
     }
 
+    static func isHomeserverUrl(_ text: String) -> Bool {
+        guard isWebLink(text), let c = URLComponents(string: text) else { return false }
+        return c.query == nil && c.fragment == nil
+    }
+
     private static func after(_ text: String, _ c: Character) -> String { text.firstIndex(of: c).map { String(text[text.index(after: $0)...]) } ?? text }
 
     /** The address of the server that `id` belongs to. */
@@ -118,7 +123,7 @@ enum Matrix {
         guard let (status, answer) = await Http.request("\(name)/.well-known/matrix/client", follow: true), status == 200,
               var url = (Http.json(answer)?["m.homeserver"] as? [String: Any])?.text("base_url") else { return name }
         while url.hasSuffix("/") { url.removeLast() }
-        return url.hasPrefix("https://") ? url : name
+        return isHomeserverUrl(url) ? url : name
     }
 
     /** Logs in as `bot` and invites `to` to a new room. `secret`: password or access token. */
