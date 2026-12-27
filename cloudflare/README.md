@@ -1,6 +1,6 @@
 # schlummerfunk at Cloudflare
 
-Everything that phones need from the internet, without a server of your own. The apps need no change: it speaks the same [protocol](../protocol/PROTOCOL.md)
+An option, not a must: everything that phones need from the internet, without a server of your own. The apps need no change: it speaks the same [protocol](../protocol/PROTOCOL.md)
 under the same address as the program in [`server/`](../server).
 
 | Function | Service of Cloudflare | Costs (December 2026, check them) |
@@ -54,7 +54,8 @@ Then the real name:
 3. In the security settings of the domain, **Bot Fight Mode must be off**. It sends puzzles to visitors that look like programs, and the apps cannot solve them. It cannot be switched off for single names.
    Do not use "Under Attack" mode either. "Always Use HTTPS" should be on.
 4. When all is well: `npx wrangler logout`, or delete the API token. The service does not need them.
-5. Switch off the old server. Close its ports on the router (3478 UDP and TCP, 5349 if used).
+5. Correct [`docs/PRIVACY.md`](../docs/PRIVACY.md): it says that the default server does not run at Cloudflare.
+6. Switch off the old server. Close its ports on the router (3478 UDP and TCP, 5349 if used).
 
 Between steps 1 and 2 phones cannot find each other over the internet for some minutes. Connected ones stay connected, so do it during the day.
 

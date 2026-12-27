@@ -20,8 +20,8 @@ Status: early development. Android first (10 or newer). The [iPhone app](ios) is
 |---|---|
 | [`android/`](android) | Android app (Kotlin, Compose, WebRTC) |
 | [`ios/`](ios) | iPhone app (Swift, SwiftUI, WebRTC) |
-| [`cloudflare/`](cloudflare) | What the phones need from the internet, on Cloudflare's services. The default server |
-| [`server/`](server) | The same as a program for your own server, with its own relay (Go) |
+| [`cloudflare/`](cloudflare) | What the phones need from the internet, on Cloudflare's services. Optional, instead of `server/` |
+| [`server/`](server) | Signaling, STUN and optional relay, for your own machine (Go). The default server runs it |
 | [`tools/testphone/`](tools/testphone) | The other phone in a browser, for trying an app with one phone |
 | [`protocol/`](protocol) | Wire protocol and test vectors |
 | [`DEPLOY.md`](DEPLOY.md) | What your own server expects from its environment |
