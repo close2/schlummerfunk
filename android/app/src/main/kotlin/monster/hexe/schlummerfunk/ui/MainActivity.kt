@@ -108,6 +108,7 @@ class MainActivity : ComponentActivity() {
             startAfterPermissions = false
             start(false)
         }
+        if (visible) client.send(Command.Visible(true)) // the camera may be allowed now
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
