@@ -30,6 +30,8 @@ const SETTINGS = {
   RELAY_MONTHLY_GB: ['900', whole(0, 1000000)],
   RELAY_OPEN_MONTHLY_GB: ['700', whole(0, 1000000)],
   RELAY_OPEN_PICTURE_GB: ['600', whole(0, 1000000)],
+  RELAY_DAY_SOUND_PERCENT: ['200', whole(1, 10000)],
+  RELAY_DAY_OFF_PERCENT: ['500', whole(1, 10000)],
   RELAY_DAILY_GB_PER_IP: ['30', whole(0, 1000000)],
   RELAY_MAX_ADDRESSES: ['10000', whole(1, 100000)],
   RELAY_VIDEO_KBIT: ['1000', whole(0, 100000)],
@@ -54,6 +56,7 @@ export function loadConfig(env) {
       throw new Error('a limit for the relay needs ACCOUNT_ID and ANALYTICS_TOKEN');
     if (c.RELAY_MONTHLY_GB && c.RELAY_OPEN && (!c.RELAY_OPEN_MONTHLY_GB || c.RELAY_OPEN_MONTHLY_GB > c.RELAY_MONTHLY_GB))
       throw new Error('RELAY_OPEN_MONTHLY_GB must not be above RELAY_MONTHLY_GB');
+    if (c.RELAY_DAY_SOUND_PERCENT > c.RELAY_DAY_OFF_PERCENT) throw new Error('RELAY_DAY_SOUND_PERCENT must not be above RELAY_DAY_OFF_PERCENT');
   } else if (c.TURN_TOKEN || c.RELAY_KEYS.length || c.RELAY_OPEN) {
     throw new Error('TURN_KEY_ID is missing');
   }

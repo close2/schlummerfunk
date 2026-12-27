@@ -15,7 +15,7 @@ under the same address as the program in [`server/`](../server).
 - There is no machine, no operating system, no certificate and no open port. Cloudflare looks after all of that.
 - The running code has **no dependencies**. `wrangler`, in a fixed version, is only the tool that uploads it.
 - `compatibility_date` stays as it is: [Cloudflare supports old dates forever](https://developers.cloudflare.com/workers/configuration/compatibility-dates/).
-- Nothing is stored that needs a backup, only the current access to the relay and who has had too much of it today.
+- Nothing is stored that needs a backup, only the current access to the relay, who has had too much of it today, and who has just tried wrong relay keys (scrambled, without IP addresses).
 
 So upload it once and leave it alone. A new upload is needed only for a change you want. **Create the API tokens without an expiry date**, or the relay stops on that day.
 
@@ -89,6 +89,8 @@ and use it for something else. Against that:
 
 - Each internet connection without a key gets access data of its own. Whoever moves more than `RELAY_DAILY_GB_PER_IP` in a day, in both directions together, loses the relay until midnight UTC, and nobody else does.
   The measure is the address, so connecting again does not help. Phones that share one address, as some mobile networks do, share this amount too.
+- What is left of `RELAY_OPEN_MONTHLY_GB` is spread over the days left. On a day that uses twice its share they get only sound, and at five times the share
+  the relay is off for them until midnight UTC. So one bad day cannot use up the month.
 - All of them together stop at `RELAY_OPEN_MONTHLY_GB`. Phones with a key keep the rest of the month for themselves.
 
 It costs nothing while the monthly limits stay below the free 1000 GB.
@@ -110,8 +112,10 @@ Those that are not in the file can be added. A wrong value stops the service: `/
 | `RELAY_MONTHLY_GB` | `900` | when so much is used in a calendar month (UTC), nobody gets the relay any more, and access that is out is revoked. `0`: no limit, **you pay whatever is used** |
 | `RELAY_OPEN_MONTHLY_GB` | `700` | the same for phones without a key |
 | `RELAY_OPEN_PICTURE_GB` | `600` | from here on phones without a key get only sound. `0`: never |
+| `RELAY_DAY_SOUND_PERCENT` | `200` | of the share of a day, see above: from here on phones without a key get only sound |
+| `RELAY_DAY_OFF_PERCENT` | `500` | the same for off. `10000` for both: practically no limit for a day |
 | `RELAY_DAILY_GB_PER_IP` | `30` | what one internet connection without a key may move in a day (UTC). `0`: no limit. A picture with 1000 kbit/s around the clock is about 11 GB |
-| `RELAY_MAX_ADDRESSES` | `10000` | so many internet connections without a key can have access at the same time |
+| `RELAY_MAX_ADDRESSES` | `10000` | so many internet connections without a key can have access at the same time. When it is reached, those whose phones are not connected any more lose theirs first |
 | `RELAY_VIDEO_KBIT` | `1000` | picture of phones without a key. `0`: only sound. The app keeps to it, but nobody enforces it |
 | `MAX_CONNECTIONS`, `MAX_CONNECTIONS_PER_IP` | `5000`, `32` | |
 | `MESSAGE_BURST`, `MESSAGES_PER_SECOND` | `200`, `5` | of one connection: so many at once, and so many in the long run |

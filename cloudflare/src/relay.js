@@ -58,6 +58,7 @@ export class Relay {
 
   #dayUsedToday(now) { return this.state.day === day(now) ? (this.state.dayUsed ?? 0) : 0; }
 
+  /** What is left for phones without a key, spread over the days that are left. So one bad day cannot use up the month. */
   #dayShare(now) {
     const limit = this.config.RELAY_OPEN_MONTHLY_GB * GB;
     if (!limit) return Infinity;
@@ -72,7 +73,7 @@ export class Relay {
   #over(holder) {
     const now = this.now();
     return this.#limit(holder) > 0 && this.state.used >= this.#limit(holder) ||
-      holder !== OWNERS && (!this.config.RELAY_OPEN || this.#dayUsedToday(now) >= 5 * this.#dayShare(now)) ||
+      holder !== OWNERS && (!this.config.RELAY_OPEN || this.#dayUsedToday(now) >= this.config.RELAY_DAY_OFF_PERCENT / 100 * this.#dayShare(now)) ||
       this.#blocked(holder);
   }
 
@@ -100,7 +101,7 @@ export class Relay {
   video(holder) {
     const { RELAY_OPEN_PICTURE_GB: picture, RELAY_VIDEO_KBIT: kbit } = this.config;
     const now = this.now();
-    return this.server(holder) && !(picture && this.state.used >= picture * GB) && this.#dayUsedToday(now) < 2 * this.#dayShare(now) ? kbit : 0;
+    return this.server(holder) && !(picture && this.state.used >= picture * GB) && this.#dayUsedToday(now) < this.config.RELAY_DAY_SOUND_PERCENT / 100 * this.#dayShare(now) ? kbit : 0;
   }
 
   /** While credentials are out, the usage must be watched, even if no phone is connected. */
@@ -109,22 +110,17 @@ export class Relay {
   /** Brings everything up to date for these holders. Concurrent calls share one step and subrequest budget. */
   step(holders = []) {
     for (const h of holders) this.#pending.add(h);
-    if (!this.#running) {
-      this.#calls = 0;
-      const batch = [...this.#pending];
-      this.#pending.clear();
-      return this.#running = this.#run(batch).finally(() => { this.#running = null; });
-    }
-    return this.#waiting ??= this.#running.then(() => {
-      this.#waiting = null;
-      const batch = [...this.#pending];
-      this.#pending.clear();
-      return this.#running = this.#run(batch).finally(() => { this.#running = null; });
-    });
+    if (this.#running) return this.#waiting ??= this.#running.then(() => this.#run());
+    this.#calls = 0;
+    return this.#run();
   }
 
-  async #run(holders) {
-    try { await this.#step(holders); } catch (e) { this.#failed('step', e); }
+  #run() {
+    const holders = [...this.#pending];
+    this.#pending.clear();
+    this.#waiting = null;
+    return this.#running = this.#step(holders).catch(e => this.#failed('step', e))
+      .finally(() => { if (!this.#waiting) this.#running = null; }); // otherwise the next one starts now, and nobody gets in between
   }
 
   async #step(holders) {

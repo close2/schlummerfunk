@@ -247,3 +247,31 @@ test('daily global open-relay cap spreads the monthly quota, and idle holders ar
   assert.ok(cap.relay.server(h2));
   assert.ok(cap.relay.server(h3));
 });
+
+test('the limits of a day can be changed', async t => {
+  const s = await setup(t, { RELAY_OPEN: 'true', RELAY_DAY_SOUND_PERCENT: '10', RELAY_DAY_OFF_PERCENT: '20' });
+  const now = () => [s.relay.video(s.home), !!s.relay.server(s.home)];
+  await s.after(0, s.home); // the share is 100 GB
+  s.fake.today = { ['a' + '1'.repeat(24)]: [10 * GB, 0] };
+  await s.after(5 * MINUTE, s.home);
+  assert.deepEqual(now(), [0, true]);
+  s.fake.today = { ['a' + '1'.repeat(24)]: [20 * GB, 0] };
+  await s.after(5 * MINUTE, s.home);
+  assert.deepEqual(now(), [0, false]);
+});
+
+test('steps never overlap, whoever asks and when', async t => {
+  const s = await setup(t, { RELAY_OPEN: 'true' });
+  const all = await Promise.all(Array.from({ length: 12 }, (_, i) => s.relay.holder(`198.51.100.${i}`)));
+  let running = 0, most = 0;
+  const real = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', async (...args) => {
+    most = Math.max(most, ++running);
+    try { return await real(...args); } finally { running--; }
+  });
+  const chain = async (first, second) => { await s.relay.step([first]); await s.relay.step([second]); };
+  await Promise.all(Array.from({ length: 6 }, (_, i) => chain(all[i], all[i + 6])));
+  assert.equal(most, 1);
+  assert.equal(s.fake.made, 12);
+  assert.ok(all.every(h => s.relay.server(h)));
+});

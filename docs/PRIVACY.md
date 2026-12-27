@@ -13,7 +13,7 @@
   So Cloudflare sees what the server sees. The part that connects the phones runs in the EU; Cloudflare receives the connections at a location near the phone.
 - **Relay:** sound and video normally go directly from phone to phone. If that is impossible and the server offers a relay, they pass through it, encrypted end to end.
   The relay of the default server is Cloudflare's. If it is open for everybody, the server keeps for one day which access belongs to which internet connection,
-  under a scrambled name instead of the IP address, to lock out misuse.
+  under a scrambled name instead of the IP address, to lock out misuse. After a wrong relay key it remembers this name for up to ten minutes, against guessing.
 - **Other servers:** with your own server you decide whether Cloudflare is involved. To share a free relay fairly, it counts for one day, in memory only,
   how much each IP address has used.
 - **Watching in a browser** happens only with browsers that the baby phone has allowed by scanning their code. The connection is encrypted end to end,

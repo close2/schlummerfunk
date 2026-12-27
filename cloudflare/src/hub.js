@@ -21,10 +21,10 @@ export class Hub extends DurableObject {
     this.topics = new Map(); // topic -> [WebSocket of the baby, of the parent]
     this.connectionBuckets = new WeakMap();
     this.addressBuckets = new Map();
-    this.guessBuckets = new Map();
-    for (const [ip, tokens, at] of ctx.storage.kv.get('guesses') ?? []) {
+    this.guessBuckets = new Map(); // by the scrambled name of the address, because they are stored
+    for (const [holder, tokens, at] of ctx.storage.kv.get('guesses') ?? []) {
       const b = Object.assign(new Bucket(GUESS_BURST), { tokens, at });
-      if (b.level(GUESSES_PER_SECOND) < b.burst) this.guessBuckets.set(ip, b);
+      if (b.level(GUESSES_PER_SECOND) < b.burst) this.guessBuckets.set(holder, b);
     }
     for (const ws of ctx.getWebSockets()) { // after a sleep
       const c = ws.deserializeAttachment();
@@ -97,14 +97,13 @@ export class Hub extends DurableObject {
       const limit = Date.now() - this.config.IDLE_SECONDS * 1000;
       for (const [ws, c] of [...this.clients]) if (c.heard < limit) this.#end(ws, 1001, 'idle');
       for (const [ip, b] of this.addressBuckets) if (b.level(this.config.MESSAGES_PER_SECOND_PER_IP) >= b.burst) this.addressBuckets.delete(ip);
-      for (const [ip, b] of this.guessBuckets) if (b.level(GUESSES_PER_SECOND) >= b.burst) this.guessBuckets.delete(ip);
       this.#saveGuesses();
       if (this.config.relay) {
         await this.relay.step(this.#activeHolders());
         this.#announce();
       }
     } finally {
-      const pause = this.relay.backlog ? 1000 : this.clients.size ? this.tick : this.relay.active ? QUIET_TICK : 0;
+      const pause = this.relay.backlog ? 1000 : this.clients.size ? this.tick : this.relay.active || this.guessBuckets.size ? QUIET_TICK : 0;
       if (pause) await this.ctx.storage.setAlarm(Date.now() + pause);
     }
   }
@@ -154,23 +153,28 @@ export class Hub extends DurableObject {
   }
 
   #saveGuesses() {
-    for (const [ip, b] of this.guessBuckets) if (b.level(GUESSES_PER_SECOND) >= b.burst) this.guessBuckets.delete(ip);
-    while (this.guessBuckets.size > 10000) this.guessBuckets.delete(this.guessBuckets.keys().next().value);
-    if (this.guessBuckets.size) this.ctx.storage.kv.put('guesses', [...this.guessBuckets].map(([ip, b]) => [ip, b.tokens, b.at]));
-    else this.ctx.storage.kv.delete('guesses');
+    for (const [holder, b] of this.guessBuckets) if (b.level(GUESSES_PER_SECOND) >= b.burst) this.guessBuckets.delete(holder);
+    if (this.guessBuckets.size > MAX_GUESSERS) { // whoever has guessed least is forgotten
+      const all = [...this.guessBuckets].sort(([, a], [, b]) => a.tokens - b.tokens);
+      this.guessBuckets = new Map(all.slice(0, MAX_GUESSERS));
+    }
+    if (this.guessBuckets.size) this.ctx.storage.kv.put('guesses', [...this.guessBuckets].map(([holder, b]) => [holder, b.tokens, b.at]));
+    else if (this.ctx.storage.kv.get('guesses')) this.ctx.storage.kv.delete('guesses');
   }
 
   /** Answers a phone that asks for the relay. */
   async #ice(ws, c, key) {
+    const address = await this.relay.holder(c.ip);
     let code, keyed = false;
     if (key && this.config.relay) {
       keyed = await this.#keyFits(key);
       if (!keyed) {
-        code = bucket(this.guessBuckets, c.ip, GUESS_BURST).take(GUESSES_PER_SECOND) ? 'bad-relay-key' : 'rate-limited';
-        this.#saveGuesses();
+        const allowed = bucket(this.guessBuckets, address, GUESS_BURST).take(GUESSES_PER_SECOND);
+        code = allowed ? 'bad-relay-key' : 'rate-limited';
+        if (allowed) this.#saveGuesses();
       }
     }
-    const holder = keyed ? OWNERS : await this.relay.holder(c.ip);
+    const holder = keyed ? OWNERS : address;
     if ((keyed || this.config.RELAY_OPEN) && this.config.relay && !this.relay.fresh(holder)) {
       let timer;
       const scheduleBacklog = async () => { if (this.relay.backlog) await this.ctx.storage.setAlarm(Date.now() + 1000); };
@@ -252,6 +256,7 @@ export class Hub extends DurableObject {
 }
 
 const GUESS_BURST = 10;
+const MAX_GUESSERS = 10000;
 const GUESSES_PER_SECOND = 1 / 30;
 
 /** Token bucket. */
