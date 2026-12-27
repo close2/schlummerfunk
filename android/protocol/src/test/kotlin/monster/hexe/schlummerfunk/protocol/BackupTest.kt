@@ -30,29 +30,29 @@ class BackupTest {
             now += 1000
             asker.tick(now)?.let { assertEquals(BackupSender.Reply.SOUND, sender.onAsk(now, it)) }
             assertTrue(sender.active(now))
-            val s = sender.sound(listOf(level), byteArrayOf(0, 1, 5))
+            val s = sender.sound(now, listOf(level), byteArrayOf(0, 1, 5))
             assertTrue(asker.accepts(now, s))
             assertFalse("the copy through the LAN", asker.accepts(now, s))
         }
         asker.stop()
         assertNull(asker.tick(now + 5000))
         assertFalse(sender.active(now + BackupSender.PATIENCE))
-        assertFalse("late sound after the end", asker.accepts(now, sender.sound(emptyList(), null)))
+        assertFalse("late sound after the end", asker.accepts(now, sender.sound(now, emptyList(), null)))
     }
 
     @Test fun oldSoundIsRefused() {
         val now = connect(1000)
-        val recorded = sender.sound(listOf(level), byteArrayOf(0, 1, 5))
+        val recorded = sender.sound(now, listOf(level), byteArrayOf(0, 1, 5))
         assertFalse("held back for too long", asker.accepts(now + BackupAsker.FRESH_MS + 200, recorded))
-        val slow = sender.sound(emptyList(), null)
+        val slow = sender.sound(now, emptyList(), null)
         assertTrue(asker.accepts(now + 5000, slow))
         assertFalse("an older one after a newer one", asker.accepts(now + 5000, recorded))
         // The next night.
         asker.stop()
         connect(100_000)
         assertFalse(asker.accepts(100_400, recorded))
-        assertFalse("without a request", asker.accepts(100_400, sender.sound(emptyList(), null).copy(re = null)))
-        assertFalse("answer to a request that never was", asker.accepts(100_400, sender.sound(emptyList(), null).copy(re = 99)))
+        assertFalse("without a request", asker.accepts(100_400, sender.sound(100_400, emptyList(), null).copy(re = null)))
+        assertFalse("answer to a request that never was", asker.accepts(100_400, sender.sound(100_400, emptyList(), null).copy(re = 99)))
     }
 
     @Test fun recordedRequestsSwitchNothingOn() {
@@ -115,6 +115,46 @@ class BackupTest {
         assertFalse("plays again", watch.failed(127_000))
     }
 
+    /** Share of the sound that arrives in time over a line of [kbit], and the longest time without any. Requests take 100 ms. */
+    private fun slowLine(kbit: Int): Pair<Double, Long> {
+        val asker = BackupAsker()
+        val sender = BackupSender()
+        val line = ArrayDeque<Pair<Long, Signal>>()
+        var free = 0L
+        fun send(now: Long, s: Signal) {
+            free = maxOf(free, now) + (if (s.opus != null) 6000 else 900) * 8 / kbit
+            line.addLast(free to s)
+        }
+        var ask: Pair<Long, Signal>? = null
+        var good = 0
+        var last = 0L
+        var longest = 0L
+        asker.start(0)
+        for (now in 0L..600_000L step 100) {
+            asker.tick(now)?.let { ask = now + 100 to it }
+            ask?.takeIf { it.first <= now }?.let { (_, a) ->
+                ask = null
+                if (sender.onAsk(now, a) == BackupSender.Reply.GREETING) send(now, sender.greeting(a))
+            }
+            if (now % 1000 == 0L && sender.active(now)) send(now, sender.sound(now, listOf(level), byteArrayOf(0, 1, 5)))
+            while (line.isNotEmpty() && line.first().first <= now) if (line.removeFirst().second.let { asker.accepts(now, it) && it.opus != null }) {
+                good++
+                longest = maxOf(longest, now - last)
+                last = now
+            }
+        }
+        return good / 600.0 to maxOf(longest, 600_000 - last)
+    }
+
+    @Test fun slowLineLeavesOutSound() {
+        for ((kbit, share) in listOf(1000 to 0.98, 64 to 0.98, 40 to 0.6, 30 to 0.4, 20 to 0.2)) {
+            val (good, longest) = slowLine(kbit)
+            println("$kbit kbit/s: $good, $longest ms")
+            assertTrue("$kbit kbit/s: $good", good >= share)
+            assertTrue("$kbit kbit/s: $longest ms without sound", longest < 10_000)
+        }
+    }
+
     @Test fun babyPhoneStartsAgain() {
         val now = connect(1000)
         val fresh = BackupSender()
@@ -122,7 +162,7 @@ class BackupTest {
         assertEquals(BackupSender.Reply.GREETING, fresh.onAsk(now + 2000, ask))
         assertTrue(asker.accepts(now + 2100, fresh.greeting(ask)))
         assertEquals(BackupSender.Reply.SOUND, fresh.onAsk(now + 2200, asker.tick(now + 2200)!!))
-        assertTrue(asker.accepts(now + 2300, fresh.sound(listOf(level), null)))
+        assertTrue(asker.accepts(now + 2300, fresh.sound(now + 2300, listOf(level), null)))
     }
 
     @Test fun levelsKeepTheirDistance() {
@@ -151,7 +191,7 @@ class BackupTest {
         val large = OpusPackets.join(List(150) { ByteArray(1275) { 1 } })!!
         assertTrue("fits into a message", large.size <= 36_000)
         val key = PairKeys(ByteArray(32) { 3 })
-        val sealed = key.seal(BackupSender().sound(List(20) { level }, large), Role.BABY, key.lanTopic)
+        val sealed = key.seal(BackupSender().sound(0, List(20) { level }, large), Role.BABY, key.lanTopic)
         assertTrue("${sealed.length}", Frame("msg", topic = key.lanTopic, data = sealed).encode().length < 64 * 1024)
         assertEquals(large.toBase64(), key.open(sealed, Role.BABY, key.lanTopic)!!.opus)
     }
@@ -169,7 +209,7 @@ class BackupTest {
         val tone = ShortArray(48_000) { (sin(2 * PI * 440 * it / 48_000) * 10_000).toInt().toShort() }
         val e = Adpcm.Encoder()
         val packets = tone.toList().chunked(OpusPackets.FRAME) { e.encode(it.toShortArray()) }
-        val message = sender.sound(emptyList(), OpusPackets.join(packets), adpcm = true)
+        val message = sender.sound(0, emptyList(), OpusPackets.join(packets), adpcm = true)
         assertNull(message.opus)
         val d = Adpcm.Decoder()
         val heard = OpusPackets.decode(message.adpcm!!).flatMap { d.decode(it)!!.toList() }

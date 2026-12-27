@@ -335,7 +335,7 @@ final class BabyMonitor: Monitor, SessionListener {
         if served.isEmpty { return }
         let live = [heartbeat(mic.status())] + recentLevels
         let sound = encoder.take()
-        for id in served { if let s = backups[id] { signaling.send(id, s.sound(live, sound.packets, adpcm: sound.adpcm)) } }
+        for id in served { if let s = backups[id] { signaling.send(id, s.sound(now, live, sound.packets, adpcm: sound.adpcm)) } }
     }
 
     private func heartbeat(_ status: MicMeter.Status) -> Live {

@@ -16,7 +16,7 @@ const SETTINGS = {
   MAX_CONNECTIONS: ['5000', whole(1, 30000)],
   MAX_CONNECTIONS_PER_IP: ['32', whole(1, 30000)],
   MESSAGE_BURST: ['200', whole(20, 100000)],
-  MESSAGES_PER_SECOND: ['5', whole(1, 1000)],
+  MESSAGES_PER_SECOND: ['8', whole(1, 1000)],
   MESSAGE_BURST_PER_IP: ['600', whole(20, 100000)],
   MESSAGES_PER_SECOND_PER_IP: ['10', whole(1, 1000)],
   IDLE_SECONDS: ['90', whole(1, 3600)], // phones send a ping every 25 seconds

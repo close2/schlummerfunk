@@ -190,7 +190,12 @@ final class ParentMonitor: Monitor {
     func onSignal(id: String, signal: Signal) { baby(id)?.onSignal(signal) }
     func onReachable(id: String) { baby(id)?.link.onReachable(monotonicMs()) }
     func onNetworkChange(_ now: Int64) { babies.forEach { $0.link.onNetworkChange(now) } }
-    func onIceServers() { babies.forEach { $0.session?.setServers(signaling.iceServers($0.id)) } }
+    func onIceServers() {
+        for b in babies {
+            b.session?.setServers(signaling.iceServers(b.id))
+            b.link.onChance(monotonicMs())
+        }
+    }
 
     func onSettings() {
         babies.forEach { $0.applyVolume() }
@@ -316,7 +321,7 @@ final class ParentMonitor: Monitor {
         let backupWatch = PlayWatch()
         private let backupPlayedAt = Moment()
         /** Its sound is good, so WebRTC must not be heard as well, although a part of it may get through. */
-        private var backupSounds: Bool { backupPlayer.map { monotonicMs() - $0.decodedAt < 3_000 } ?? false }
+        private var backupSounds: Bool { backupPlayer.map { $0.works && monotonicMs() - $0.decodedAt < 3_000 } ?? false }
         /** When the baby phone has answered in any way. */
         private var signalAt = -Fault.recentMs - 1
         private(set) var fault = Fault.unknown
@@ -577,6 +582,7 @@ final class ParentMonitor: Monitor {
                 watchedUntil = max(last, watchedUntil)
                 watch.alive(watchedUntil)
             }
+            link.calm = asker.active && backup > 0 && now - backup < ParentLink.aliveMs
             if session == nil && now - resetAt > 5_000 { link.start(now) } // it could not be created
             else { link.tick(now, alive: alive) }
             let old = health

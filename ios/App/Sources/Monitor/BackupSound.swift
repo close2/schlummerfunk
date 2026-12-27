@@ -80,8 +80,8 @@ final class BackupPlayer {
     private static let cushionMs = 400
     private static let lateMs = 1_500
 
-    private let engine = AVAudioEngine()
-    private let node = AVAudioPlayerNode()
+    private var engine = AVAudioEngine()
+    private var node = AVAudioPlayerNode()
     private let format = AVAudioFormat(standardFormatWithSampleRate: Double(OpusPackets.rate), channels: 1)
     private let decoder = OpusDecoder()
     private let adpcm = Adpcm.Decoder()
@@ -90,49 +90,70 @@ final class BackupPlayer {
     private var waiting: [[Float]] = []
     private var waitingMs: Int { waiting.reduce(0) { $0 + $1.count } * 1000 / OpusPackets.rate }
     private var epoch = 0
+    private var complained = false
     /** 1: as it is. */
     var gain: Float = 0
-    /** When sound was last unpacked and handed to the running audio system. Before that it does not count as heard. */
+    /** The audio system has accepted the last sound. During a phone call it does not. */
+    private(set) var works = false
+    /** When sound was last unpacked. Before that it does not count as heard. Whether it is played is another question, see `onPlayed`. */
     private(set) var decodedAt: Int64 = 0
 
     /** [onPlayed]: this phone really plays. On any thread. */
     init(onPlayed: @escaping () -> Void) {
         self.onPlayed = onPlayed
+        connect()
+        if decoder == nil { Diag.log("backup player: no decoder") }
+    }
+
+    private func connect() {
         engine.attach(node)
         engine.connect(node, to: engine.mainMixerNode, format: format)
-        if decoder == nil { Diag.log("backup player: no decoder") }
     }
 
     /** The engine stops by itself, for example when headphones are connected. */
     private func ready() -> Bool {
         if engine.isRunning && node.isPlaying { return true }
         restart()
+        try? AVAudioSession.sharedInstance().setActive(true) // the system does not always tell when an interruption is over
         do {
             try engine.start()
             node.play()
-        } catch { Diag.log("backup player: \((error as NSError).code)") }
+            complained = false
+        } catch {
+            if !complained { Diag.log("backup player: \((error as NSError).code)") } // once, not every second of a phone call
+            complained = true
+        }
         return engine.isRunning
     }
 
-    /** What waits is lost. The next message starts it again. */
+    /** What waits is lost. The next message starts it again, with a new engine: the old one may remember the format of the output before. */
     func restart() {
+        stop()
+        engine = AVAudioEngine()
+        node = AVAudioPlayerNode()
+        connect()
+    }
+
+    func stop() {
         epoch += 1
         waiting = []
+        works = false
         node.stop()
         engine.stop()
     }
 
     func add(_ packets: [Data], adpcm plain: Bool) {
-        if packets.isEmpty || !ready() { return }
-        if waitingMs > BackupPlayer.lateMs { catchUp() }
         var samples: [Float] = []
         for p in packets { samples += (plain ? adpcm.decode(p) : decoder?.decode(p)) ?? [] }
         if samples.isEmpty { return }
+        decodedAt = monotonicMs()
+        works = ready()
+        if !works { return }
+        if waitingMs > BackupPlayer.lateMs { catchUp() }
         if waiting.isEmpty { schedule([Float](repeating: 0, count: OpusPackets.rate / 1000 * BackupPlayer.cushionMs)) }
         for i in samples.indices { samples[i] = min(max(samples[i] * gain, -1), 1) }
         let part = OpusPackets.rate / 5
         for at in stride(from: 0, to: samples.count, by: part) { schedule(Array(samples[at..<min(at + part, samples.count)])) }
-        decodedAt = monotonicMs()
     }
 
     /** After a stall everything arrives at once. Rather a gap than being late for the rest of the night. */
@@ -161,7 +182,5 @@ final class BackupPlayer {
     }
 
     /** Twice per second. Without anything to play, its silence proves nothing. */
-    func tick() { if waiting.isEmpty { onPlayed() } }
-
-    func stop() { restart() }
+    func tick() { if waiting.isEmpty && works { onPlayed() } }
 }

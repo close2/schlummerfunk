@@ -93,13 +93,13 @@ class SignalingTest {
                 val ask = baby.signals[seenByBaby++]
                 if (sender.onAsk(now(), ask) == BackupSender.Reply.GREETING) onThread { baby.signaling.send("p", sender.greeting(ask)) }
             }
-            if (sender.active(now()) && now() / 200 > sent) { sent = (now() / 200).toInt(); onThread { baby.signaling.send("p", sender.sound(emptyList(), sound)) } }
+            if (sender.active(now()) && now() / 500 > sent) { sent = (now() / 500).toInt(); onThread { baby.signaling.send("p", sender.sound(now(), emptyList(), sound)) } }
             while (seenByParent < parent.signals.size) {
                 val s = parent.signals[seenByParent++]
                 if (asker.accepts(now(), s) && s.opus?.let(OpusPackets::decode)?.size == 50) heard++
             }
         }
-        assertTrue("$heard messages", heard > 15)
+        assertTrue("$heard messages", heard > 6)
         assertTrue("both ways are used", parent.signals.size > heard * 3 / 2)
         assertTrue(onThread { parent.signaling.serverAnswers("p") })
         servers.forEach { it.destroy() }

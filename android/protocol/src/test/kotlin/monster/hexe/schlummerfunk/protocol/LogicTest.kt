@@ -98,6 +98,26 @@ class LogicTest {
         assertEquals(ParentLink.State.CONNECTED, link.state)
     }
 
+    @Test fun noHurryWhileTheEmergencyPathWorks() = World().run {
+        mediaPath = false
+        link.calm = true
+        link.start(now); run(10 * 60_000)
+        assertTrue("${hellos.size}", hellos.size in 10..13)
+        link.onFailed(now); run(1000)
+        assertTrue("a failure is no reason to hurry", hellos.size in 10..13)
+        mediaPath = true
+        run(5000)
+        link.onChance(now); run(5000)
+        assertEquals("a relay, for example", ParentLink.State.CONNECTED, link.state)
+        mediaPath = false; sessionWorks = false
+        val before = hellos.size
+        run(80_000)
+        assertTrue("quick again at first", hellos.size - before >= 3)
+        link.calm = false; mediaPath = true
+        run(25_000)
+        assertEquals("the emergency path is gone as well", ParentLink.State.CONNECTED, link.state)
+    }
+
     @Test fun byeStartsOverAtOnce() = World().run {
         link.start(now); run(5000)
         val old = link.sid
@@ -118,6 +138,7 @@ class LogicTest {
             World().run {
                 link.start(now)
                 repeat(40) {
+                    link.calm = random.nextBoolean()
                     when (random.nextInt(6)) {
                         0 -> signaling = random.nextBoolean()
                         1 -> { mediaPath = random.nextBoolean(); if (!mediaPath) sessionWorks = false }
@@ -129,7 +150,7 @@ class LogicTest {
                     run(random.nextLong(1, 60) * 500)
                 }
                 signaling = true; mediaPath = true; babyAlive = true
-                run(60_000)
+                run(if (link.calm) 80_000 else 60_000)
                 assertEquals("seed $seed", ParentLink.State.CONNECTED, link.state)
                 assertTrue("seed $seed", now - lastAlive < 3000)
             }

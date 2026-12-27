@@ -22,6 +22,12 @@ class ParentLink(private val actions: Actions) {
     private var since = 0L
     private var nextSend = 0L
     private var pause = FIRST_PAUSE
+    /** Sessions since the last one that worked, or since something has changed. */
+    private var attempts = 0
+
+    /** The baby is heard on the emergency path. After some attempts in vain there is no hurry, and each one costs messages. */
+    var calm = false
+    private val slow get() = calm && attempts >= QUICK_ATTEMPTS
 
     fun start(now: Long) = newSession(now)
 
@@ -30,6 +36,7 @@ class ParentLink(private val actions: Actions) {
     }
 
     private fun newSession(now: Long) {
+        attempts++
         sid = Crypto.randomId()
         state = State.SEARCHING
         since = now
@@ -45,7 +52,15 @@ class ParentLink(private val actions: Actions) {
             pause = FIRST_PAUSE
             nextSend = now
         } else if (state == State.REPAIRING) nextSend = now
+        onChance(now)
         tick(now, false)
+    }
+
+    /** Something is different now, for example there is a relay: a slow attempt does not have to end first. */
+    fun onChance(now: Long) {
+        val waiting = slow && state == State.CONNECTING && now - since >= REPAIR_PAUSE
+        attempts = 0
+        if (waiting) newSession(now)
     }
 
     /** True if the offer belongs to this session and must be answered. */
@@ -62,14 +77,15 @@ class ParentLink(private val actions: Actions) {
         when (state) {
             State.CONNECTED -> repair(now)
             State.SEARCHING, State.REPAIRING -> onReachable(now)
-            else -> {}
+            State.CONNECTING -> onChance(now)
+            State.STOPPED -> {}
         }
     }
 
     fun onFailed(now: Long) {
         when (state) {
             State.CONNECTED -> repair(now)
-            State.CONNECTING -> newSession(now)
+            State.CONNECTING -> if (!slow) newSession(now)
             else -> {}
         }
     }
@@ -97,9 +113,9 @@ class ParentLink(private val actions: Actions) {
             }
             State.CONNECTING -> when {
                 alive && now > since -> state = State.CONNECTED
-                now - since >= CONNECT_LIMIT -> newSession(now)
+                now - since >= if (slow) SLOW_LIMIT else CONNECT_LIMIT -> newSession(now)
             }
-            State.CONNECTED -> if (!alive) repair(now)
+            State.CONNECTED -> if (alive) attempts = 0 else repair(now)
             State.REPAIRING -> when {
                 alive && now - since >= 1000 -> state = State.CONNECTED
                 now - since >= REPAIR_LIMIT -> newSession(now)
@@ -116,6 +132,8 @@ class ParentLink(private val actions: Actions) {
         const val FIRST_PAUSE = 1_000L
         const val LONGEST_PAUSE = 15_000L
         const val CONNECT_LIMIT = 20_000L
+        const val SLOW_LIMIT = 60_000L
+        const val QUICK_ATTEMPTS = 3
         const val REPAIR_PAUSE = 4_000L
         const val REPAIR_LIMIT = 12_000L
     }
