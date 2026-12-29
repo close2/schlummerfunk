@@ -1,34 +1,67 @@
-# A tag like v0.1.0 creates a draft release with server binaries and, if the signing secrets exist, a signed APK.
+# Builds server binaries and an Android APK for every GitHub release and pre-release.
+# - Pushing a v* tag creates a draft release (marked pre-release if the tag contains "-"), or uploads assets if the release already exists.
+# - Publishing a release/pre-release without an APK (or running workflow_dispatch for a tag) attaches the built assets.
+# - Produces a signed release APK when SF_KEYSTORE_BASE64 is configured, or an installable debug APK otherwise.
 name: release
 on:
-  push: { tags: ["v*"] }
+  push:
+    tags: ["v*"]
+  release:
+    types: [published, prereleased]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and attach assets to (e.g. v0.1.13)"
+        required: true
+        type: string
 permissions: { contents: write }
+concurrency:
+  group: release-${{ inputs.tag || github.event.release.tag_name || github.ref_name }}
+  cancel-in-progress: false
 jobs:
   release:
     runs-on: ubuntu-latest
     env:
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ inputs.tag || github.event.release.tag_name || github.ref_name }}
       SIGNED: ${{ secrets.SF_KEYSTORE_BASE64 != '' }}
     steps:
+      - name: Check whether APK is already attached
+        id: check
+        if: github.event_name == 'release'
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          if gh release view "$TAG" --json assets -q '.assets[].name' 2>/dev/null | grep -q '\.apk$'; then
+            echo "APK already attached to $TAG; skipping."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        if: steps.check.outputs.skip != 'true'
+        with:
+          ref: ${{ env.TAG }}
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        if: steps.check.outputs.skip != 'true'
         with: { go-version-file: server/go.mod, cache-dependency-path: server/go.sum }
       - name: Server
+        if: steps.check.outputs.skip != 'true'
         run: |
           mkdir -p dist && cd server && go test ./...
           for arch in amd64 arm64; do
-            CGO_ENABLED=0 GOARCH=$arch go build -trimpath -ldflags="-s -w -X main.version=$GITHUB_REF_NAME" -o ../dist/schlummerfunk-server-linux-$arch .
+            CGO_ENABLED=0 GOARCH=$arch go build -trimpath -ldflags="-s -w -X main.version=$TAG" -o "../dist/schlummerfunk-server-linux-$arch" .
           done
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        if: steps.check.outputs.skip != 'true'
         with: { distribution: temurin, java-version: 21 }
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4, also checks the Gradle wrapper
+        if: steps.check.outputs.skip != 'true'
         with: { cache-disabled: true }
       - name: App tests
-        if: env.SIGNED == 'true'
+        if: steps.check.outputs.skip != 'true'
         run: |
           $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --install "platforms;android-37.2" "build-tools;36.0.0" | tail -1
           cd android && ./gradlew :protocol:test
-      - name: App
-        if: env.SIGNED == 'true'
+      - name: App (signed release)
+        if: steps.check.outputs.skip != 'true' && env.SIGNED == 'true'
         env:
           SF_KEYSTORE_BASE64: ${{ secrets.SF_KEYSTORE_BASE64 }}
           SF_KEYSTORE: ${{ runner.temp }}/release.jks
@@ -37,9 +70,25 @@ jobs:
           SF_KEY_PASSWORD: ${{ secrets.SF_KEY_PASSWORD }}
         run: |
           echo "$SF_KEYSTORE_BASE64" | base64 -d > "$SF_KEYSTORE"
+          trap 'rm -f "$SF_KEYSTORE"' EXIT
           cd android && ./gradlew :app:assembleRelease
-          cp app/build/outputs/apk/release/app-release.apk ../dist/schlummerfunk-$GITHUB_REF_NAME.apk
-          rm "$SF_KEYSTORE"
-      - run: cd dist && sha256sum * > SHA256SUMS
-      - run: gh release create "$GITHUB_REF_NAME" --draft --generate-notes dist/*
+          cp app/build/outputs/apk/release/app-release.apk "../dist/schlummerfunk-$TAG.apk"
+      - name: App (debug fallback without signing secrets)
+        if: steps.check.outputs.skip != 'true' && env.SIGNED != 'true'
+        run: |
+          cd android && ./gradlew :app:assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk "../dist/schlummerfunk-$TAG-debug.apk"
+      - name: Checksums
+        if: steps.check.outputs.skip != 'true'
+        run: cd dist && sha256sum * > SHA256SUMS
+      - name: Upload to release
+        if: steps.check.outputs.skip != 'true'
         env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" --clobber dist/*
+          else
+            args=(--draft --generate-notes)
+            [[ "$TAG" == *-* ]] && args+=(--prerelease)
+            gh release create "$TAG" "${args[@]}" dist/*
+          fi
